@@ -23,6 +23,8 @@ function consoMoyenne(){const vals=data.filter(p=>p.kmTotal!==null).map(p=>conso
 function autonomie(p){const l=litresPlein(p);const cm=consoMoyenne();if(!l||!cm)return null;return l/cm*100;}
 function joursMoyen(arr){if(arr.length<2)return null;const sorted=[...arr].sort((a,b)=>new Date(a.date)-new Date(b.date));let total=0,n=0;for(let i=1;i<sorted.length;i++){const d=(new Date(sorted[i].date)-new Date(sorted[i-1].date))/86400000;if(d>0){total+=d;n++;}}return n>0?Math.round(total/n):null;}
 function coutAnnuelProjecte(arr){if(arr.length<2)return null;const sorted=[...arr].sort((a,b)=>new Date(a.date)-new Date(b.date));const nbJours=(new Date(sorted[sorted.length-1].date)-new Date(sorted[0].date))/86400000;if(nbJours<14)return null;const dep=arr.reduce((s,p)=>s+p.total,0);return Math.round(dep/nbJours*365);}
+// Nombre de mois couverts par les données (du 1er au dernier plein, inclus).
+function moisSpan(arr){if(!arr||!arr.length)return 0;const ds=arr.map(p=>new Date(p.date)).filter(d=>!isNaN(d));if(!ds.length)return 0;const min=new Date(Math.min(...ds)),max=new Date(Math.max(...ds));return (max.getFullYear()-min.getFullYear())*12+(max.getMonth()-min.getMonth())+1;}
 
 function toast(msg,err=false){
   const t=document.getElementById('toast');
@@ -383,6 +385,10 @@ function renderStats(){
   document.getElementById('st-jours').textContent=joursMoyen(fdata.filter(estUnPlein))||'—';
   const proj=coutAnnuelProjecte(fdata);
   document.getElementById('st-proj').textContent=proj?proj.toLocaleString('fr-FR'):'—';
+  // Moyennes par mois (sur la période couverte par les données filtrées).
+  const nbMois=moisSpan(fdata);
+  document.getElementById('st-dep-mois').textContent=nbMois?(dep/nbMois).toFixed(2):'—';
+  document.getElementById('st-km-mois').textContent=(nbMois&&kmTot>0)?Math.round(kmTot/nbMois).toLocaleString('fr-FR'):'—';
   renderChartDepense(fdata);renderChartPrix(fdata);renderChartKm(complets);renderChartConso(complets);renderChartMensuel(fdata);
 }
 

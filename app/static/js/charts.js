@@ -33,10 +33,25 @@ function renderChartMensuel(data){
   if(cM)cM.destroy();
   const byMonth={};
   data.forEach(p=>{const m=p.date.substring(0,7);byMonth[m]=(byMonth[m]||0)+(p.total||0);});
-  const keys=Object.keys(byMonth).sort();
+  const present=Object.keys(byMonth).sort();
   const noms=['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
-  const labels=keys.map(k=>{const[y,mo]=k.split('-');return noms[parseInt(mo)-1]+' '+y.substring(2);});
-  cM=new Chart(document.getElementById('cM'),{type:'bar',data:{labels,datasets:[{data:keys.map(k=>parseFloat(byMonth[k].toFixed(2))),backgroundColor:'rgba(167,139,250,.7)',borderColor:'rgba(167,139,250,1)',borderWidth:1,borderRadius:4}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y.toFixed(2)+' €'}}}}});
+  if(!present.length){
+    cM=new Chart(document.getElementById('cM'),{type:'bar',data:{labels:[],datasets:[{data:[]}]},options:baseOptions()});
+    return;
+  }
+  // Tous les mois du 1er plein jusqu'au dernier (ou le mois courant si l'année en
+  // cours est entamée) — les mois sans plein apparaissent à 0.
+  const now=new Date();
+  const curKey=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+  let lastKey=present[present.length-1];
+  if(curKey>lastKey && lastKey.slice(0,4)===curKey.slice(0,4))lastKey=curKey;
+  const allKeys=[];
+  let[y,mo]=present[0].split('-').map(Number);
+  const[ly,lm]=lastKey.split('-').map(Number);
+  while(y<ly||(y===ly&&mo<=lm)){allKeys.push(y+'-'+String(mo).padStart(2,'0'));mo++;if(mo>12){mo=1;y++;}}
+  const labels=allKeys.map(k=>{const[yy,mm]=k.split('-');return noms[parseInt(mm)-1]+' '+yy.substring(2);});
+  const vals=allKeys.map(k=>parseFloat((byMonth[k]||0).toFixed(2)));
+  cM=new Chart(document.getElementById('cM'),{type:'bar',data:{labels,datasets:[{data:vals,backgroundColor:'rgba(167,139,250,.7)',borderColor:'rgba(167,139,250,1)',borderWidth:1,borderRadius:4}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y.toFixed(2)+' €'}}}}});
 }
 
 function renderChartPrecision(precData){
