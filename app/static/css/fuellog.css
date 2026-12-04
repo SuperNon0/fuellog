@@ -15,7 +15,15 @@
   border-radius: 99px; background: var(--prog); color: var(--prog-ink);
   font: 600 10px/17px var(--f-mono); font-style: normal; text-align: center;
 }
-.brand .logo { border-radius: 8px; }
+.fl-logo { color: var(--accent); }
+.fl-logo .fl-logo-fond { fill: var(--acc-dim); }
+.fl-logo .fl-logo-goutte { opacity: .6; }
+.fl-h3 { font-family: var(--f-title); font-weight: 400; font-size: calc(18px * var(--t-scale)); margin: 6px 0 12px; color: var(--text); }
+.fl-appli { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+.fl-appli p { margin: 0; font-size: 14px; }
+.fl-appli-ic { display: grid; justify-items: center; gap: 6px; flex: none; }
+.fl-appli-ic span { font-size: 12px; color: var(--soft); }
+.fl-logo.fl-logo-grand { width: 64px; height: 64px; filter: drop-shadow(0 1px 0 var(--line2)); }
 
 /* ------------------------------------------------------------ véhicule affiché */
 .fl-veh { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }

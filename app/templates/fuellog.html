@@ -1,3 +1,4 @@
+{% from "_logo.html" import logo -%}
 {%- macro ic(nom, classe="") -%}
 <svg class="i{{ ' ' ~ classe if classe }}" aria-hidden="true"><use href="#i-{{ nom }}"/></svg>
 {%- endmacro -%}
@@ -26,7 +27,7 @@
   <!-- Menu de gauche : ordinateur (1000 px et plus). -->
   <aside class="side" aria-label="Menu principal">
     <div class="ligne">
-      <a class="brand" href="#historique" aria-label="FuelLog, accueil"><img class="logo" src="/icones/icone-192.png" alt="" width="30" height="30"><span class="wm">Fuel<b>Log</b></span></a>
+      <a class="brand" href="#historique" aria-label="FuelLog, accueil">{{ logo() }}<span class="wm">Fuel<b>Log</b></span></a>
     </div>
     <button class="side-search" type="button" data-encre-recherche>{{ ic("search", "s18") }}Rechercher…<span class="kbd">Ctrl K</span></button>
     <button type="button" class="btn pri w fl-side-plein" data-action="nouveau-plein">{{ ic("plus", "s18") }}Nouveau plein</button>
@@ -50,7 +51,7 @@
   <div class="main">
     <!-- Barre du haut : téléphone et tablette. -->
     <header class="top">
-      <a class="brand" href="#historique" aria-label="FuelLog, accueil"><img class="logo" src="/icones/icone-192.png" alt="" width="30" height="30"><span class="wm">Fuel<b>Log</b></span></a>
+      <a class="brand" href="#historique" aria-label="FuelLog, accueil">{{ logo() }}<span class="wm">Fuel<b>Log</b></span></a>
       <span class="esp"></span>
       <button class="ib" type="button" data-encre-recherche aria-label="Rechercher">{{ ic("search") }}</button>
       <button class="ib" type="button" data-action="nouveau-plein" aria-label="Nouveau plein">{{ ic("plus") }}</button>
@@ -311,9 +312,13 @@
 
             <section class="carte reg-panneau" data-panneau="installer" hidden>
               <h2>{{ ic("download", "s22 acc") }}Sur le téléphone</h2>
-              <p class="intro">FuelLog s'installe comme une appli, sans passer par un store.</p>
+              <h3 class="fl-h3">Icône et installation</h3>
+              <div class="fl-appli">
+                <div class="fl-appli-ic">{{ logo("fl-logo-grand") }}<span>FuelLog</span></div>
+                <p class="soft">FuelLog s'installe comme une appli, sans passer par un store. Sur ordinateur, utilise l'icône d'installation dans la barre d'adresse, ou le menu du navigateur.</p>
+              </div>
               <div class="faq">
-                <details open><summary>{{ ic("help") }}Sur iPhone (Safari){{ ic("chev", "s18 chev") }}</summary><div class="rep"><p>Touche le bouton Partager, puis « Sur l'écran d'accueil ».</p></div></details>
+                <details><summary>{{ ic("help") }}Sur iPhone (Safari){{ ic("chev", "s18 chev") }}</summary><div class="rep"><p>Touche le bouton Partager, puis « Sur l'écran d'accueil ».</p></div></details>
                 <details><summary>{{ ic("help") }}Sur Android (Chrome){{ ic("chev", "s18 chev") }}</summary><div class="rep"><p>Touche les trois points en haut à droite, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».</p></div></details>
               </div>
               <button type="button" class="btn pri" id="installer-pwa" hidden style="margin-top: 14px">{{ ic("download", "s18") }}Installer maintenant</button>

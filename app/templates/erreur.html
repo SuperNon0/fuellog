@@ -1,3 +1,4 @@
+{% from "_logo.html" import logo -%}
 <!doctype html>
 <html lang="fr" data-accent-defaut="lavande">
 <head>
@@ -7,7 +8,7 @@
 <body class="login-page">
 {% include "icones.svg" %}
 <div class="login-card">
-  <div class="login-logo"><img class="logo" src="/icones/icone-192.png" alt="" width="30" height="30"><span class="wm">Fuel<b>Log</b></span></div>
+  <div class="login-logo">{{ logo() }}<span class="wm">Fuel<b>Log</b></span></div>
   <div class="access-icon {{ 'warn' if code == 401 else 'err' }}"><svg class="i" aria-hidden="true"><use href="#i-{{ 'lock' if code in (401, 403) else 'alert' }}"/></svg></div>
   <h1 class="h-acces">{{ titre }}</h1>
   <p class="access-text">{{ texte }}</p>

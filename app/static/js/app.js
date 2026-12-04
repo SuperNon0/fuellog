@@ -392,6 +392,7 @@ function brancherActions() {
   $id('vehicule-select').addEventListener('change', (e) => switchVehicle(e.target.value));
   // Les graphiques et la carte reprennent les couleurs du thème quand il change.
   document.addEventListener('encre:apparence', () => {
+    majFavicon();
     if (pageCourante() === 'stats') renderStats();
     if (pageCourante() === 'precision') renderPrecision(data);
     if (stationsMap && userLat != null) renderStationsMap(userLat, userLng);
@@ -415,6 +416,22 @@ function brancherRecherche() {
   ];
 }
 
+// ---- ICÔNE DE L'ONGLET : suit la couleur d'accent ----
+function majFavicon() {
+  const lien = document.querySelector('link[rel="icon"]');
+  const logo = document.querySelector('.fl-logo');
+  if (!lien || !logo) return;
+  const acc = jeton('--accent'), fond = jeton('--bg');
+  const copie = logo.cloneNode(true);
+  copie.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  copie.querySelector('.fl-logo-fond').setAttribute('fill', fond);
+  copie.querySelectorAll('[fill="currentColor"]').forEach(el => el.setAttribute('fill', acc));
+  copie.querySelectorAll('[stroke="currentColor"]').forEach(el => el.setAttribute('stroke', acc));
+  copie.querySelector('.fl-logo-goutte').setAttribute('fill-opacity', '.6');
+  lien.type = 'image/svg+xml';
+  lien.href = 'data:image/svg+xml,' + encodeURIComponent(copie.outerHTML);
+}
+
 // ---- DÉMARRAGE ----
 async function initApp() {
   brancherActions();
@@ -424,6 +441,7 @@ async function initApp() {
   brancherEntretien();
   addEventListener('hashchange', changementAdresse);
   montrerPage();
+  majFavicon();
   try {
     await loadVehicules();
     await loadTypes();
