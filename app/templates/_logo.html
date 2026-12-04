@@ -1,0 +1,10 @@
+{#- Logo FuelLog (pompe + goutte), dessiné en ligne pour suivre la couleur d'accent choisie. -#}
+{%- macro logo(classe="") -%}
+<svg class="logo fl-logo{{ ' ' + classe if classe }}" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+  <rect class="fl-logo-fond" width="512" height="512" rx="112"/>
+  <rect x="128" y="120" width="150" height="272" rx="20" fill="none" stroke="currentColor" stroke-width="26"/>
+  <rect x="128" y="120" width="150" height="86" rx="20" fill="currentColor"/>
+  <path d="M278 180 h44 a26 26 0 0 1 26 26 v150 a24 24 0 0 0 48 0 V236 l-40 -44" fill="none" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="fl-logo-goutte" d="M384 250 c18 24 30 40 30 58 a30 30 0 0 1 -60 0 c0 -18 12 -34 30 -58 z" fill="currentColor"/>
+</svg>
+{%- endmacro -%}

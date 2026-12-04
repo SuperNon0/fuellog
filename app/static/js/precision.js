@@ -1,26 +1,34 @@
-function getPrecisionData(data){
-  return data.filter(p=>p.kmTotal!==null).map(p=>({p,v:precision(p)})).filter(x=>x.v&&x.v>0&&x.v<3);
+/* FuelLog : précision de l'ordinateur de bord (ODB). */
+function getPrecisionData(liste) {
+  return liste.filter(p => p.kmTotal !== null).map(p => ({ p, v: precision(p) })).filter(x => x.v && x.v > 0 && x.v < 3);
 }
 
-function renderPrecision(data){
-  const precData=getPrecisionData(data);
-  if(!precData.length){
-    document.getElementById('gauge-pct').textContent='—';
-    document.getElementById('prec-desc').textContent='Complète la Phase 2 d\'un plein pour voir l\'analyse.';
-    document.getElementById('prec-table').innerHTML='<div class="no-data">Pas encore de données</div>';
+function renderPrecision(liste) {
+  const precData = getPrecisionData(liste);
+  const cercle = $id('gauge-circle');
+  cercle.classList.remove('ok', 'moyen', 'bas');
+  if (!precData.length) {
+    $id('gauge-pct').textContent = '—';
+    cercle.style.strokeDashoffset = 233;
+    $id('prec-desc').textContent = "Complète la phase 2 d'un plein pour voir l'analyse.";
+    $id('prec-table').innerHTML = `<div class="vide">${ic('target')}<b>Pas encore de données</b><span>Il faut au moins un plein avec sa phase 2.</span></div>`;
+    if (cPrec) { cPrec.destroy(); cPrec = null; }
     return;
   }
-  const vals=precData.map(x=>Math.round(x.v*100));
-  const moy=Math.round(vals.reduce((a,b)=>a+b,0)/vals.length);
-  const min=Math.min(...vals),max=Math.max(...vals);
-  document.getElementById('gauge-pct').textContent=moy+'%';
-  const circ=233;
-  document.getElementById('gauge-circle').style.strokeDashoffset=circ-(circ*Math.min(moy,100)/100);
-  document.getElementById('gauge-circle').style.stroke=moy>=95?'#4fc3a1':moy>=85?'#e8c547':'#e87c47';
-  const interp=moy>=100?`Ton ODB est <em>légèrement optimiste</em>.`:moy>=92?`Ton ODB est <em>très fiable</em>.`:moy>=80?`Ton ODB est <em>raisonnablement précis</em>.`:`Ton ODB est <em>peu fiable</em>.`;
-  document.getElementById('prec-desc').innerHTML=`${precData.length} pleins · Moy. <strong>${moy}%</strong> · Min <strong>${min}%</strong> · Max <strong>${max}%</strong><br>${interp}`;
+  const vals = precData.map(x => Math.round(x.v * 100));
+  const moy = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+  const min = Math.min(...vals), max = Math.max(...vals);
+  $id('gauge-pct').textContent = moy + ' %';
+  cercle.style.strokeDashoffset = 233 - (233 * Math.min(moy, 100) / 100);
+  cercle.classList.add(precClass(moy));
+  const avis = moy >= 100 ? 'Ton ODB est <b>un peu optimiste</b>.' : moy >= 92 ? 'Ton ODB est <b>très fiable</b>.' : moy >= 80 ? 'Ton ODB est <b>assez précis</b>.' : 'Ton ODB est <b>peu fiable</b>.';
+  $id('prec-desc').innerHTML = `${precData.length} plein${precData.length > 1 ? 's' : ''} · moyenne <b>${moy} %</b> · min <b>${min} %</b> · max <b>${max} %</b><br>${avis}`;
   renderChartPrecision(precData);
-  const th='padding:.6rem .75rem;font-size:.58rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);background:var(--surface);border-bottom:1px solid var(--border)';
-  const td='padding:.6rem .75rem;font-size:.74rem;border-bottom:1px solid var(--border)';
-  document.getElementById('prec-table').innerHTML=`<table style="width:100%"><thead><tr><th style="${th}">Date</th><th style="${th}">Km dep.</th><th style="${th}">Km tot.</th><th style="${th}">Km parcourus</th><th style="${th}">ODB annoncé</th><th style="${th}">ODB restant</th><th style="${th}">Précision</th></tr></thead><tbody>${[...precData].reverse().map(({p,v})=>{const km=kmParcourus(p);const pct=Math.round(v*100);const col=precisionColor(v);return`<tr><td style="${td}">${fd(p.date)}</td><td style="${td}">${p.kmDepart.toLocaleString('fr-FR')}</td><td style="${td}">${p.kmTotal.toLocaleString('fr-FR')}</td><td style="${td}"><strong>${km.toLocaleString('fr-FR')}</strong></td><td style="${td}">${p.estimPlein}</td><td style="${td}">${p.estimRestante}</td><td style="${td}"><span class="prec-badge ${pct>=95?'prec-green':pct>=85?'prec-yellow':'prec-orange'}">${pct}%</span></td></tr>`;}).join('')}</tbody></table>`;
+  $id('prec-table').innerHTML = [...precData].reverse().map(({ p, v }) => {
+    const pct = Math.round(v * 100);
+    return `<div class="li">
+      <span class="tx">${fd(p.date)}<small>${nf(p.kmDepart)} → ${nf(p.kmTotal)} km · ${nf(kmParcourus(p))} km parcourus · ODB ${p.estimPlein} km, reste ${p.estimRestante} km</small></span>
+      <span class="v"><span class="fl-prec ${precClass(pct)}">${pct} %</span></span>
+    </div>`;
+  }).join('');
 }

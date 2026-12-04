@@ -8,7 +8,7 @@
 # Options (variables d'environnement, toutes optionnelles) :
 #   BRANCH=main                  branche à installer
 #   PORT=8000                    port d'écoute
-#   ADMIN_PASSWORD=...           mot de passe admin (sinon généré aléatoirement)
+#   PASSERELLE_CLE=...           clé de la passerelle (donnée par le hub ; sinon à coller dans .env)
 #   REPO_URL=...                 dépôt (défaut : SuperNon0/fuellog)
 #
 set -euo pipefail
@@ -49,39 +49,23 @@ python3 -m venv "${APP_DIR}/.venv"
 "${APP_DIR}/.venv/bin/pip" install -q -r "${APP_DIR}/requirements.txt"
 
 log "[5/6] Configuration (.env)"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
-# Si un terminal est dispo et rien n'a été fourni, on propose de saisir un mdp.
-if [ -z "${ADMIN_PASSWORD}" ] && [ -t 0 ]; then
-  read -rsp ">>> Mot de passe admin (Entrée = généré au hasard) : " ADMIN_PASSWORD || true; echo
-fi
-GENERATED=""
-if [ -z "${ADMIN_PASSWORD}" ]; then
-  ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')"; GENERATED="1"
-fi
+# La connexion passe par la passerelle Authentik de super-nono.cc : pas de mot de passe ici.
 if [ ! -f "${APP_DIR}/.env" ]; then
   KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
   cat > "${APP_DIR}/.env" <<EOF
 SECRET_KEY=${KEY}
-SESSION_COOKIE_SECURE=false
 DATABASE_PATH=${APP_DIR}/data/fuellog.db
-BRAND_PREFIX=Fuel
-BRAND_SUFFIX=Log
-BRAND_BADGE=suivi carburant & entretien
-CF_ACCESS_TEAM_DOMAIN=
-CF_ACCESS_AUD=
-CF_VERIFY_JWT=true
-ALLOW_LOCAL_LOGIN=true
-ADMIN_PASSWORD=${ADMIN_PASSWORD}
+# Clé de la passerelle : une seule ligne, copiée depuis le hub (ne la partage jamais).
+PASSERELLE_CLE=${PASSERELLE_CLE:-}
+PASSERELLE_URL_SITE=https://fuellog.super-nono.cc
+SERVICE_JETONS=
+FUELLOG_COMPTE_PRINCIPAL=
 EOF
   ok ".env créé"
 fi
 
 chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}"
 chmod 640 "${APP_DIR}/.env"
-
-# Amorce le mot de passe (hashé) en base dès maintenant.
-sudo -u "${APP_USER}" env ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
-  "${APP_DIR}/.venv/bin/python" -c "import sys; sys.path.insert(0,'${APP_DIR}'); from panel import create_app; create_app()" >/dev/null 2>&1 || true
 
 log "[6/6] Service systemd"
 sed "s|__PORT__|${PORT}|" "${APP_DIR}/deploy/fuellog.service" > "/etc/systemd/system/${SERVICE}.service"
@@ -92,19 +76,14 @@ systemctl restart "${SERVICE}"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "════════════════════════════════════════════════════════════════"
-ok "FuelLog installé et démarré."
-echo "   Adresse       : http://${IP}:${PORT}"
-if [ -n "${GENERATED}" ]; then
-  echo "   Mot de passe  : ${ADMIN_PASSWORD}   ← généré, note-le !"
-else
-  echo "   Mot de passe  : (celui que tu as saisi)"
-fi
+ok "FuelLog installé et démarré sur http://${IP}:${PORT}"
 echo "════════════════════════════════════════════════════════════════"
 echo " Étapes suivantes :"
-echo "  1. Ouvre http://${IP}:${PORT} et connecte-toi avec le mot de passe ci-dessus."
-echo "  2. (Prod) Expose derrière Cloudflare Access, puis renseigne Équipe + AUD"
-echo "     dans Gestion → Accès & sécurité, clique « Tester », puis « Enregistrer »."
-echo "  3. Migre tes données depuis l'ancienne version : Gestion → Sauvegarde,"
-echo "     « Restaurer une sauvegarde » (le .json exporté de l'ancien FuelLog)."
+echo "  1. Dans le hub de la passerelle, ajoute le site « fuellog » → http://${IP}:${PORT}"
+echo "     (chemin public : /sante ; le manifeste et les icônes sont ouverts d'office)."
+echo "  2. Colle la clé de la passerelle dans ${APP_DIR}/.env (PASSERELLE_CLE=…, une seule ligne),"
+echo "     puis : systemctl restart ${SERVICE}"
+echo "  3. Pare-feu Proxmox du conteneur : n'autorise le port ${PORT} que depuis la passerelle."
+echo "  4. Ouvre https://fuellog.super-nono.cc : Authentik te connecte."
 echo ""
-echo " Utile :  journalctl -u ${SERVICE} -f   ·   mot de passe : sudo bash ${APP_DIR}/deploy/reset-password.sh"
+echo " Utile :  journalctl -u ${SERVICE} -f   ·   sauvegarde : sudo -u ${APP_USER} ${APP_DIR}/.venv/bin/python ${APP_DIR}/manage.py sauvegarder"

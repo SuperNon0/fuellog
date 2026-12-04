@@ -1,63 +1,91 @@
-let cD=null,cP=null,cK=null,cPrec=null,cM=null,cL=null;
+/* FuelLog : graphiques (Chart.js), couleurs lues dans les jetons du thème. */
+let cD = null, cP = null, cK = null, cPrec = null, cM = null, cL = null;
 
-function baseOptions(){
-  const gc='#2a2d35',tc='#6b6f7a',tf={family:'DM Mono',size:10};
-  return{responsive:true,maintainAspectRatio:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:tc,font:tf},grid:{color:gc}},y:{ticks:{color:tc,font:tf},grid:{color:gc}}}};
+function couleurs() {
+  return {
+    acc: jeton('--accent'), ok: jeton('--ok'), prog: jeton('--prog'), warn: jeton('--warn'), danger: jeton('--danger'),
+    ligne: jeton('--line'), texte: jeton('--muted'), mono: jeton('--f-mono') || 'monospace',
+  };
 }
 
-function renderChartDepense(data){
-  if(cD)cD.destroy();
-  cD=new Chart(document.getElementById('cD'),{type:'bar',data:{labels:data.map(p=>fd(p.date)),datasets:[{data:data.map(p=>p.total||0),backgroundColor:'rgba(232,197,71,.7)',borderColor:'rgba(232,197,71,1)',borderWidth:1,borderRadius:4}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y.toFixed(2)+' €'}}}}});
+function baseOptions(extra = {}) {
+  const c = couleurs();
+  const tf = { family: c.mono, size: 10 };
+  const y = { ticks: { color: c.texte, font: tf }, grid: { color: c.ligne }, border: { color: c.ligne } };
+  return {
+    responsive: true, maintainAspectRatio: true,
+    plugins: { legend: { display: false }, tooltip: extra.tooltip || {} },
+    scales: { x: { ticks: { color: c.texte, font: tf, maxRotation: 0, autoSkipPadding: 8 }, grid: { display: false }, border: { color: c.ligne } }, y: { ...y, ...(extra.y || {}) } },
+  };
+}
+function barres(couleur) { return { backgroundColor: avecAlpha(couleur, .72), hoverBackgroundColor: couleur, borderRadius: 4, maxBarThickness: 28 }; }
+function courbe(couleur) { return { borderColor: couleur, backgroundColor: avecAlpha(couleur, .1), pointBackgroundColor: couleur, tension: .3, pointRadius: 3, fill: true, spanGaps: true }; }
+const bulle = (fmt) => ({ callbacks: { label: (c) => fmt(c) } });
+
+function renderChartDepense(liste) {
+  if (cD) cD.destroy();
+  const c = couleurs();
+  cD = new Chart($id('cD'), { type: 'bar', data: { labels: liste.map(p => fd(p.date)), datasets: [{ data: liste.map(p => p.total || 0), ...barres(c.acc) }] },
+    options: baseOptions({ tooltip: bulle(x => euros(x.parsed.y)) }) });
 }
 
-function renderChartPrix(data){
-  if(cP)cP.destroy();
-  cP=new Chart(document.getElementById('cP'),{type:'line',data:{labels:data.map(p=>fd(p.date)),datasets:[{data:data.map(p=>p.prixL>0?p.prixL:null),borderColor:'#4fc3a1',backgroundColor:'rgba(79,195,161,.08)',tension:.3,pointBackgroundColor:'#4fc3a1',pointRadius:4,fill:true,spanGaps:true}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y?c.parsed.y.toFixed(3)+' €/L':'N/A'}}}}});
+function renderChartPrix(liste) {
+  if (cP) cP.destroy();
+  const c = couleurs();
+  cP = new Chart($id('cP'), { type: 'line', data: { labels: liste.map(p => fd(p.date)), datasets: [{ data: liste.map(p => p.prixL > 0 ? p.prixL : null), ...courbe(c.prog) }] },
+    options: baseOptions({ tooltip: bulle(x => x.parsed.y ? nf(x.parsed.y, 3) + ' €/L' : '—') }) });
 }
 
-function renderChartKm(complets){
-  if(cK)cK.destroy();
-  cK=new Chart(document.getElementById('cK'),{type:'bar',data:{labels:complets.map(p=>fd(p.date)),datasets:[{data:complets.map(p=>kmParcourus(p)),backgroundColor:'rgba(232,124,71,.7)',borderColor:'rgba(232,124,71,1)',borderWidth:1,borderRadius:4}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y+' km'}}}}});
+function renderChartKm(complets) {
+  if (cK) cK.destroy();
+  const c = couleurs();
+  cK = new Chart($id('cK'), { type: 'bar', data: { labels: complets.map(p => fd(p.date)), datasets: [{ data: complets.map(p => kmParcourus(p)), ...barres(c.prog) }] },
+    options: baseOptions({ tooltip: bulle(x => nf(x.parsed.y) + ' km') }) });
 }
 
-function renderChartConso(complets){
-  if(cL)cL.destroy();
-  const avecConso=complets.filter(p=>conso(p)!==null);
-  if(!avecConso.length){cL=null;return;}
-  const vals=avecConso.map(p=>parseFloat(conso(p).toFixed(1)));
-  const moy=parseFloat((vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1));
-  cL=new Chart(document.getElementById('cL'),{type:'line',data:{labels:avecConso.map(p=>fd(p.date)),datasets:[{data:vals,borderColor:'#4fc3a1',backgroundColor:'rgba(79,195,161,.08)',tension:.3,pointBackgroundColor:vals.map(v=>v>moy*1.15?'#e85c47':v<moy*0.85?'#4fc3a1':'#e8c547'),pointRadius:5,fill:true},{type:'line',data:Array(vals.length).fill(moy),borderColor:'rgba(232,197,71,.6)',borderDash:[6,4],borderWidth:1.5,pointRadius:0,fill:false}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.datasetIndex===0?c.parsed.y.toFixed(1)+' L/100km':'Moy. '+moy+' L/100km'}}}}});
+function renderChartConso(complets) {
+  if (cL) cL.destroy();
+  const avecConso = complets.filter(p => conso(p) !== null);
+  if (!avecConso.length) { cL = null; return; }
+  const c = couleurs();
+  const vals = avecConso.map(p => Math.round(conso(p) * 10) / 10);
+  const moy = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10;
+  cL = new Chart($id('cL'), { type: 'line', data: { labels: avecConso.map(p => fd(p.date)), datasets: [
+    { data: vals, ...courbe(c.acc), pointRadius: 4, pointBackgroundColor: vals.map(v => v > moy * 1.15 ? c.danger : v < moy * .85 ? c.ok : c.acc) },
+    { data: Array(vals.length).fill(moy), borderColor: c.texte, borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false },
+  ] }, options: baseOptions({ tooltip: bulle(x => x.datasetIndex === 0 ? nf(x.parsed.y, 1) + ' L/100 km' : 'Moyenne ' + nf(moy, 1) + ' L/100 km') }) });
 }
 
-function renderChartMensuel(data){
-  if(cM)cM.destroy();
-  const byMonth={};
-  data.forEach(p=>{const m=p.date.substring(0,7);byMonth[m]=(byMonth[m]||0)+(p.total||0);});
-  const present=Object.keys(byMonth).sort();
-  const noms=['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
-  if(!present.length){
-    cM=new Chart(document.getElementById('cM'),{type:'bar',data:{labels:[],datasets:[{data:[]}]},options:baseOptions()});
-    return;
-  }
-  // Tous les mois du 1er plein jusqu'au dernier (ou le mois courant si l'année en
-  // cours est entamée) — les mois sans plein apparaissent à 0.
-  const now=new Date();
-  const curKey=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
-  let lastKey=present[present.length-1];
-  if(curKey>lastKey && lastKey.slice(0,4)===curKey.slice(0,4))lastKey=curKey;
-  const allKeys=[];
-  let[y,mo]=present[0].split('-').map(Number);
-  const[ly,lm]=lastKey.split('-').map(Number);
-  while(y<ly||(y===ly&&mo<=lm)){allKeys.push(y+'-'+String(mo).padStart(2,'0'));mo++;if(mo>12){mo=1;y++;}}
-  const labels=allKeys.map(k=>{const[yy,mm]=k.split('-');return noms[parseInt(mm)-1]+' '+yy.substring(2);});
-  const vals=allKeys.map(k=>parseFloat((byMonth[k]||0).toFixed(2)));
-  cM=new Chart(document.getElementById('cM'),{type:'bar',data:{labels,datasets:[{data:vals,backgroundColor:'rgba(167,139,250,.7)',borderColor:'rgba(167,139,250,1)',borderWidth:1,borderRadius:4}]},options:{...baseOptions(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y.toFixed(2)+' €'}}}}});
+function renderChartMensuel(liste) {
+  if (cM) cM.destroy();
+  const c = couleurs();
+  const parMois = {};
+  liste.forEach(p => { const m = p.date.substring(0, 7); parMois[m] = (parMois[m] || 0) + (p.total || 0); });
+  const presents = Object.keys(parMois).sort();
+  const noms = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  if (!presents.length) { cM = new Chart($id('cM'), { type: 'bar', data: { labels: [], datasets: [{ data: [] }] }, options: baseOptions() }); return; }
+  // Tous les mois du 1er plein au dernier (ou au mois en cours de la même année) : les mois sans plein valent 0.
+  const now = new Date();
+  const cle = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  let derniere = presents[presents.length - 1];
+  if (cle > derniere && derniere.slice(0, 4) === cle.slice(0, 4)) derniere = cle;
+  const cles = [];
+  let [y, mo] = presents[0].split('-').map(Number);
+  const [ly, lm] = derniere.split('-').map(Number);
+  while (y < ly || (y === ly && mo <= lm)) { cles.push(y + '-' + String(mo).padStart(2, '0')); mo++; if (mo > 12) { mo = 1; y++; } }
+  const labels = cles.map(k => { const [yy, mm] = k.split('-'); return noms[parseInt(mm) - 1] + ' ' + yy.substring(2); });
+  cM = new Chart($id('cM'), { type: 'bar', data: { labels, datasets: [{ data: cles.map(k => Math.round((parMois[k] || 0) * 100) / 100), ...barres(c.acc) }] },
+    options: baseOptions({ tooltip: bulle(x => euros(x.parsed.y)) }) });
 }
 
-function renderChartPrecision(precData){
-  if(cPrec)cPrec.destroy();
-  const vals=precData.map(x=>Math.round(x.v*100));
-  const max=Math.max(...vals);
-  const colors=vals.map(v=>v>=95?'rgba(79,195,161,.75)':v>=85?'rgba(232,197,71,.75)':'rgba(232,124,71,.75)');
-  cPrec=new Chart(document.getElementById('cPrec'),{type:'bar',data:{labels:precData.map(x=>fd(x.p.date)),datasets:[{data:vals,backgroundColor:colors,borderColor:colors.map(c=>c.replace('.75)','.95)')),borderWidth:1,borderRadius:4},{type:'line',data:Array(vals.length).fill(100),borderColor:'rgba(232,92,71,.5)',borderDash:[6,4],borderWidth:1.5,pointRadius:0,fill:false}]},options:{responsive:true,maintainAspectRatio:true,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.parsed.y+'%'}}},scales:{x:{ticks:{color:'#6b6f7a',font:{family:'DM Mono',size:10}},grid:{color:'#2a2d35'}},y:{ticks:{color:'#6b6f7a',font:{family:'DM Mono',size:10},callback:v=>v+'%'},grid:{color:'#2a2d35'},min:0,max:Math.max(130,max+10)}}}});
+function renderChartPrecision(precData) {
+  if (cPrec) cPrec.destroy();
+  const c = couleurs();
+  const vals = precData.map(x => Math.round(x.v * 100));
+  const max = Math.max(...vals);
+  const teinte = (v) => ({ ok: c.ok, moyen: c.warn, bas: c.danger })[precClass(v)];
+  cPrec = new Chart($id('cPrec'), { type: 'bar', data: { labels: precData.map(x => fd(x.p.date)), datasets: [
+    { data: vals, backgroundColor: vals.map(v => avecAlpha(teinte(v), .72)), hoverBackgroundColor: vals.map(teinte), borderRadius: 4, maxBarThickness: 28 },
+    { type: 'line', data: Array(vals.length).fill(100), borderColor: c.texte, borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false },
+  ] }, options: baseOptions({ tooltip: bulle(x => x.parsed.y + ' %'), y: { min: 0, max: Math.max(130, max + 10), ticks: { color: c.texte, font: { family: c.mono, size: 10 }, callback: v => v + ' %' } } }) });
 }
