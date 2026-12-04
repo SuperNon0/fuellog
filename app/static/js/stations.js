@@ -88,7 +88,7 @@ function carteStation(s, { meilleur = false, favori = false, vueFavoris = false 
   const prix = s.prix ? s.prix[stationsFilter] : null;
   const sous = vueFavoris
     ? escapeHtml(s.adresse || '')
-    : `${nf(s.dist, 1)} km · mis à jour ${escapeHtml(s.maj || '—')} · ${s.source === 'osm' ? 'OpenStreetMap' : 'prix officiels'}`;
+    : [`${nf(s.dist, 1)} km`, s.maj && s.maj !== 'N/A' ? 'mis à jour ' + escapeHtml(s.maj) : '', s.source === 'osm' ? 'OpenStreetMap' : 'prix officiels'].filter(Boolean).join(' · ');
   return `<article class="carte fl-station${favori ? ' fav' : ''}" id="${vueFavoris ? 'f' : 's'}-card-${escapeHtml(s.id)}">
     <div class="fl-station-h">
       <div class="tx"><b>${escapeHtml(s.nom)}${meilleur && prix ? ' <span class="fl-tag meilleur">Moins cher</span>' : ''}</b><span>${sous}</span></div>
@@ -147,7 +147,7 @@ function renderStationsMap(lat, lng) {
   stationsMarkers = {};
   const c = { acc: jeton('--accent'), ok: jeton('--ok'), muted: jeton('--muted'), prog: jeton('--prog'), bord: jeton('--bg') };
   stationsMap = L.map('stations-map', { zoomControl: true }).setView([lat, lng], 13);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
   L.circleMarker([lat, lng], { radius: 9, fillColor: c.prog, color: c.bord, weight: 2, fillOpacity: 1 }).addTo(stationsMap).bindPopup('<div class="fl-pop"><b>Ta position</b></div>');
 
   const moinsChere = [...stationsData].filter(s => s.prix[stationsFilter]).sort((a, b) => a.prix[stationsFilter] - b.prix[stationsFilter])[0];

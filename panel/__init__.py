@@ -95,7 +95,7 @@ def create_app(config_object: type = Config) -> Flask:
     @app.after_request
     def entetes(resp):
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         if request.path.startswith(("/static/", "/app-static/")):
             # Avec la bonne empreinte, le fichier ne change jamais : cache long. Sinon, toujours revérifier.
