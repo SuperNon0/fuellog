@@ -1,16 +1,27 @@
+/* FuelLog : appels à l'API et petits outils partagés (feuilles, messages, couleurs). */
 const API_PLEINS = '/api/pleins';
 const API_FAVORIS = '/api/favoris';
 const API_STATIONS = '/api/stations';
 
+class ErreurApi extends Error {}
+
 async function apiCall(method, url, body) {
   const res = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined
+    headers: { 'X-FuelLog': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
-  // Session expirée : rediriger vers la connexion plutôt que de casser l'UI.
-  if (res.status === 401) { window.location.href = '/login'; return new Promise(() => {}); }
-  return res.json();
+  if (res.status === 401) {
+    // La connexion Authentik a expiré : recharger repasse par la passerelle.
+    window.Encre && Encre.toastErr('Connexion expirée : rechargement de la page…');
+    setTimeout(() => location.reload(), 1200);
+    return new Promise(() => {});
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (!res.ok && data && data.error) return data;
+  if (!res.ok) throw new ErreurApi('Le serveur a répondu ' + res.status + '.');
+  return data;
 }
 
 // Pleins
@@ -19,7 +30,7 @@ async function addPlein(p) { return apiCall('POST', API_PLEINS, p); }
 async function updatePlein(id, p) { return apiCall('PUT', `${API_PLEINS}/${id}`, p); }
 async function completePhase2(id, kmTotal, estimRestante) { return apiCall('PATCH', `${API_PLEINS}/${id}`, { kmTotal, estimRestante }); }
 async function deletePlein(id) { return apiCall('DELETE', `${API_PLEINS}/${id}`); }
-async function deleteAllPleins() { return apiCall('DELETE', API_PLEINS); }
+async function deleteAllPleins(vehiculeId) { return apiCall('DELETE', vehiculeId ? `${API_PLEINS}?vehicule=${vehiculeId}` : API_PLEINS); }
 
 // Favoris
 async function getFavoris() { return apiCall('GET', API_FAVORIS); }
@@ -30,7 +41,7 @@ async function deleteFavori(id) { return apiCall('DELETE', `${API_FAVORIS}/${id}
 
 // Stations
 async function getStations(lat, lng) { return apiCall('GET', `${API_STATIONS}?lat=${lat}&lng=${lng}`); }
-async function getStationById(id) { return apiCall('GET', `${API_STATIONS}/by-id/${id}`); }
+async function getStationById(id) { return apiCall('GET', `${API_STATIONS}/by-id/${encodeURIComponent(id)}`); }
 
 // Entretiens
 const API_ENTRETIENS = '/api/entretiens';
@@ -42,7 +53,8 @@ async function deleteEntretienFichier(fid) { return apiCall('DELETE', `${API_ENT
 async function uploadEntretienFichiers(id, files) {
   const fd = new FormData();
   for (const f of files) fd.append('fichiers', f);
-  const res = await fetch(`${API_ENTRETIENS}/${id}/fichiers`, { method: 'POST', body: fd });
+  const res = await fetch(`${API_ENTRETIENS}/${id}/fichiers`, { method: 'POST', body: fd, headers: { 'X-FuelLog': '1' } });
+  if (!res.ok) throw new ErreurApi('Envoi des fichiers refusé (' + res.status + ').');
   return res.json();
 }
 
@@ -59,14 +71,42 @@ async function getTypes() { return apiCall('GET', API_TYPES); }
 async function addType(nom) { return apiCall('POST', API_TYPES, { nom }); }
 async function deleteType(id) { return apiCall('DELETE', `${API_TYPES}/${id}`); }
 
-// Données (export / backup / import)
+// Réglages, données
+async function saveReglages(r) { return apiCall('PUT', '/api/reglages', r); }
 async function importBackup(backupObj) { return apiCall('POST', '/api/donnees/import', backupObj); }
 
-// Système
-async function getVersion() { return apiCall('GET', '/api/systeme/version'); }
-async function checkUpdate() { return apiCall('GET', '/api/systeme/check'); }
-async function launchUpdate() { return apiCall('POST', '/api/systeme/update'); }
-async function getUpdateLog() { return apiCall('GET', '/api/systeme/update-log'); }
-async function getAuthState() { return apiCall('GET', '/api/systeme/auth-state'); }
-async function setPasswordApi(currentPassword, newPassword) { return apiCall('POST', '/api/systeme/password', { currentPassword, newPassword }); }
-async function disableProtection(currentPassword) { return apiCall('POST', '/api/systeme/disable', { currentPassword }); }
+/* ------------------------------------------------------------ outils d'affichage */
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function ic(nom, classe) { return `<svg class="i${classe ? ' ' + classe : ''}" aria-hidden="true"><use href="#i-${nom}"/></svg>`; }
+
+/* Messages (Encre) : remplace l'ancien toast maison. */
+function toast(msg, err = false) {
+  if (!window.Encre) return;
+  if (err) Encre.toastErr(msg); else Encre.toast(msg);
+}
+
+/* Une seule feuille de formulaire à la fois, faite d'un <template>. */
+let feuilleOuverte = null;
+function ouvrirFeuille(tplId, titre, options = {}) {
+  if (feuilleOuverte && !feuilleOuverte.ferme) feuilleOuverte.fermer();
+  const tpl = document.getElementById(tplId);
+  feuilleOuverte = Encre.feuille({ titre: escapeHtml(titre), html: tpl.innerHTML, ...options });
+  return feuilleOuverte;
+}
+function fermerFeuille() {
+  const f = feuilleOuverte;
+  feuilleOuverte = null;
+  return f && !f.ferme ? f.fermer() : Promise.resolve();
+}
+const $id = (id) => document.getElementById(id);
+
+/* Couleurs des graphiques et de la carte : lues dans les jetons de encre.css. */
+function jeton(nom) { return getComputedStyle(document.documentElement).getPropertyValue(nom).trim(); }
+function avecAlpha(couleur, a) {
+  const m = /^#([0-9a-f]{6})$/i.exec(couleur);
+  if (!m) return couleur;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}

@@ -1,152 +1,132 @@
+/* FuelLog : carnet d'entretien. */
 let entretiens = [];
 let editEntretienId = null;
 
 async function initEntretien() {
-  try { if (!entretienTypes.length) await loadTypes(); } catch (e) {}
+  try { if (!entretienTypes.length) await loadTypes(); } catch (e) { /* liste vide */ }
   try { entretiens = await getEntretiens(currentVehicleId); } catch (e) { entretiens = []; }
   renderEntretiens();
 }
 
 function renderEntretiens() {
-  const el = document.getElementById('entretien-list');
-  const totalEl = document.getElementById('entretien-total');
+  const el = $id('entretien-list');
   const total = entretiens.reduce((s, e) => s + (e.cout || 0), 0);
-  totalEl.textContent = `${entretiens.length} intervention${entretiens.length > 1 ? 's' : ''} · ${total.toFixed(2)} €`;
+  $id('entretien-total').textContent = `${entretiens.length} intervention${entretiens.length > 1 ? 's' : ''} · ${euros(total)}`;
 
   if (!entretiens.length) {
-    el.innerHTML = '<div class="no-data" style="padding:2rem;text-align:center;color:var(--muted);font-size:.78rem">' + svgIcon('wrench') + ' Aucun entretien enregistré.<br>Ajoute ta première intervention.</div>';
+    el.innerHTML = `<div class="vide">${ic('wrench')}<b>Aucun entretien enregistré</b><span>Ajoute ta première intervention : vidange, pneus, contrôle technique…</span></div>`;
     return;
   }
 
   el.innerHTML = entretiens.map(e => {
-    const dt = fd(e.date);
-    const files = (e.fichiers || []).map(f => {
-      const isImg = f.mimetype && f.mimetype.startsWith('image/');
-      const url = '/uploads/' + f.filename;
-      if (isImg) {
-        return `<div class="ent-file"><a href="${url}" target="_blank"><img src="${url}" alt=""></a>
-          <button class="ent-file-del" onclick="supprimerFichier(${f.id})">×</button></div>`;
-      }
-      return `<div class="ent-file ent-file-pdf"><a href="${url}" target="_blank">${svgIcon('file')}<span>PDF</span></a>
-        <button class="ent-file-del" onclick="supprimerFichier(${f.id})">×</button></div>`;
+    const fichiers = (e.fichiers || []).map(f => {
+      const url = '/uploads/' + encodeURIComponent(f.filename);
+      const image = f.mimetype && f.mimetype.startsWith('image/');
+      return `<div class="fl-fic">
+        <a href="${url}" target="_blank" rel="noopener" aria-label="Ouvrir la pièce jointe">${image ? `<img src="${url}" alt="" loading="lazy">` : `${ic('file', 's22')}<span>PDF</span>`}</a>
+        <button type="button" class="fl-fic-x" data-suppr-fichier="${f.id}" aria-label="Retirer cette pièce jointe">${ic('x', 's16')}</button>
+      </div>`;
     }).join('');
-
-    return `<div class="ent-card">
-      <div class="ent-top">
-        <div>
-          <div class="ent-cat">${escapeHtml(e.categorie || 'Entretien')}</div>
-          <div class="ent-meta">${dt}${e.km != null ? ' · ' + e.km.toLocaleString('fr-FR') + ' km' : ''}</div>
-        </div>
-        <div class="ent-cout">${(e.cout || 0) > 0 ? (e.cout).toFixed(2) + ' €' : ''}</div>
+    return `<article class="carte fl-ent">
+      <div class="fl-ent-h">
+        <div class="tx"><b>${escapeHtml(e.categorie || 'Entretien')}</b><span>${fd(e.date)}${e.km != null ? ' · ' + nf(e.km) + ' km' : ''}</span></div>
+        <span class="fl-ent-cout">${(e.cout || 0) > 0 ? euros(e.cout) : ''}</span>
       </div>
-      ${e.commentaire ? `<div class="ent-comment">${escapeHtml(e.commentaire)}</div>` : ''}
-      ${files ? `<div class="ent-files">${files}</div>` : ''}
-      <div class="ent-actions">
-        <button class="btn-edit-d" onclick="ouvrirEditEntretien(${e.id})">${svgIcon('pencil')}Modifier</button>
-        <button class="btn-del-d" onclick="supprimerEntretien(${e.id})">${svgIcon('trash')}Supprimer</button>
+      ${e.commentaire ? `<p class="fl-ent-com">${escapeHtml(e.commentaire)}</p>` : ''}
+      ${fichiers ? `<div class="fl-fics">${fichiers}</div>` : ''}
+      <div class="ligne">
+        <button type="button" class="btn sm" data-modif-entretien="${e.id}">${ic('edit', 's16')}Modifier</button>
+        <button type="button" class="btn sm gh dn" data-suppr-entretien="${e.id}">${ic('trash', 's16')}Supprimer</button>
       </div>
-    </div>`;
+    </article>`;
   }).join('');
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-function openEntretienModal() {
-  editEntretienId = null;
-  document.getElementById('ent-modal-title').textContent = 'Nouvel entretien';
-  document.getElementById('ent-date').value = new Date().toISOString().split('T')[0];
-  const last = data && data.length ? data[data.length - 1] : null;
-  document.getElementById('ent-km').value = last ? (last.kmTotal ?? last.kmDepart ?? '') : '';
-  fillCategories('');
-  document.getElementById('ent-cout').value = '';
-  document.getElementById('ent-commentaire').value = '';
-  document.getElementById('ent-files-input').value = '';
-  document.getElementById('modal-entretien').classList.add('open');
-}
-
-function fillCategories(selected) {
-  const sel = document.getElementById('ent-categorie');
+function remplirCategories(choisie) {
+  const sel = $id('ent-categorie');
   const noms = entretienTypes.map(t => t.nom);
-  sel.innerHTML = noms.map(c => `<option${c === selected ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
-  if (selected && !noms.includes(selected)) {
-    sel.innerHTML += `<option selected>${escapeHtml(selected)}</option>`;
+  if (choisie && !noms.includes(choisie)) noms.push(choisie);
+  if (!noms.length) noms.push('Entretien');
+  sel.innerHTML = noms.map(c => `<option${c === choisie ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
+}
+
+function ouvrirEntretien(id) {
+  const e = id ? entretiens.find(x => x.id === id) : null;
+  editEntretienId = e ? e.id : null;
+  ouvrirFeuille('tpl-entretien', e ? "Modifier l'entretien" : 'Nouvel entretien', { surFermer: () => { editEntretienId = null; } });
+  if (e) {
+    $id('ent-date').value = e.date;
+    $id('ent-km').value = e.km ?? '';
+    $id('ent-cout').value = e.cout > 0 ? e.cout : '';
+    $id('ent-commentaire').value = e.commentaire || '';
+  } else {
+    $id('ent-date').value = new Date().toISOString().split('T')[0];
+    const km = dernierKm();
+    $id('ent-km').value = km ?? '';
   }
-  if (!noms.length && !selected) sel.innerHTML = '<option>Entretien</option>';
-}
-
-function ouvrirEditEntretien(id) {
-  const e = entretiens.find(x => x.id === id);
-  if (!e) return;
-  editEntretienId = id;
-  document.getElementById('ent-modal-title').textContent = 'Modifier l\'entretien';
-  document.getElementById('ent-date').value = e.date;
-  document.getElementById('ent-km').value = e.km ?? '';
-  fillCategories(e.categorie || '');
-  document.getElementById('ent-cout').value = e.cout > 0 ? e.cout : '';
-  document.getElementById('ent-commentaire').value = e.commentaire || '';
-  document.getElementById('ent-files-input').value = '';
-  document.getElementById('modal-entretien').classList.add('open');
-}
-
-function closeEntretienModal(ev) {
-  if (ev && ev.target !== document.getElementById('modal-entretien')) return;
-  document.getElementById('modal-entretien').classList.remove('open');
-  editEntretienId = null;
+  remplirCategories(e ? e.categorie || '' : '');
+  $id('ent-save-btn').addEventListener('click', (ev) => Encre.occupe(ev.currentTarget, validerEntretien));
 }
 
 async function validerEntretien() {
-  const date = document.getElementById('ent-date').value;
+  const date = $id('ent-date').value;
   if (!date) { toast('Renseigne la date.', true); return; }
-  const km = document.getElementById('ent-km').value !== '' ? parseInt(document.getElementById('ent-km').value) : null;
-  const categorie = document.getElementById('ent-categorie').value;
-  const cout = parseFloat(document.getElementById('ent-cout').value) || 0;
-  const commentaire = document.getElementById('ent-commentaire').value.trim();
-  const files = document.getElementById('ent-files-input').files;
-
-  const btn = document.getElementById('ent-save-btn');
-  btn.disabled = true; btn.textContent = 'Enregistrement…';
+  const km = $id('ent-km').value !== '' ? parseInt($id('ent-km').value) : null;
+  const categorie = $id('ent-categorie').value;
+  const cout = parseFloat($id('ent-cout').value) || 0;
+  const commentaire = $id('ent-commentaire').value.trim();
+  const files = $id('ent-files-input').files;
   try {
     let id = editEntretienId;
     if (id) {
-      await updateEntretien(id, { date, km, categorie, commentaire, cout });
+      const r = await updateEntretien(id, { date, km, categorie, commentaire, cout });
+      if (r && r.error) { toast(r.error, true); return; }
     } else {
       const r = await addEntretien({ date, km, categorie, commentaire, cout, vehicule_id: currentVehicleId });
+      if (r && r.error) { toast(r.error, true); return; }
       id = r.id;
     }
-    if (files && files.length) {
-      btn.textContent = 'Envoi des fichiers…';
-      await uploadEntretienFichiers(id, files);
-    }
-    document.getElementById('modal-entretien').classList.remove('open');
-    editEntretienId = null;
+    if (files && files.length) await uploadEntretienFichiers(id, files);
+    await fermerFeuille();
     await initEntretien();
-    toast('Entretien enregistré ✓');
+    toast('Entretien enregistré');
   } catch (e) {
-    toast('Erreur lors de l\'enregistrement.', true);
-  } finally {
-    btn.disabled = false; btn.textContent = 'Enregistrer';
+    toast(e.message || "L'enregistrement a échoué.", true);
   }
 }
 
 async function supprimerEntretien(id) {
-  if (!confirm('Supprimer cet entretien et ses pièces jointes ?')) return;
+  const ok = await Encre.confirmer('Ses pièces jointes seront supprimées aussi.', { titre: 'Supprimer cet entretien ?', ok: 'Supprimer', danger: true });
+  if (!ok) return;
   await deleteEntretien(id);
   await initEntretien();
   toast('Entretien supprimé');
 }
 
 async function supprimerFichier(fid) {
-  if (!confirm('Supprimer cette pièce jointe ?')) return;
+  const ok = await Encre.confirmer('Le fichier sera effacé du carnet.', { titre: 'Retirer cette pièce jointe ?', ok: 'Retirer', danger: true });
+  if (!ok) return;
   await deleteEntretienFichier(fid);
   await initEntretien();
-  toast('Pièce jointe supprimée');
+  toast('Pièce jointe retirée');
 }
 
 function exporterCarnetPDF() {
   if (!entretiens.length) { toast('Aucun entretien à exporter.', true); return; }
-  toast('Génération du PDF…');
+  toast('Préparation du PDF…');
   const q = currentVehicleId ? '?vehicule=' + currentVehicleId : '';
-  window.open('/api/entretiens/export/pdf' + q, '_blank');
+  window.open('/api/entretiens/export/pdf' + q, '_blank', 'noopener');
+}
+
+function brancherEntretien() {
+  $id('btn-nouvel-entretien').addEventListener('click', () => ouvrirEntretien(null));
+  $id('btn-export-pdf').addEventListener('click', exporterCarnetPDF);
+  $id('entretien-list').addEventListener('click', (e) => {
+    const m = e.target.closest('[data-modif-entretien]');
+    const s = e.target.closest('[data-suppr-entretien]');
+    const f = e.target.closest('[data-suppr-fichier]');
+    if (m) ouvrirEntretien(Number(m.dataset.modifEntretien));
+    else if (s) supprimerEntretien(Number(s.dataset.supprEntretien));
+    else if (f) supprimerFichier(Number(f.dataset.supprFichier));
+  });
 }

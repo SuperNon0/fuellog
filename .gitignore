@@ -26,6 +26,7 @@ cahier_des_charges*
 # Variables d'environnement
 .env
 .env.*
+!.env.example
 
 # Logs
 *.log

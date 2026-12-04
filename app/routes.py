@@ -1,33 +1,38 @@
-"""FuelLog — écrans et API métier (surcouche). Réutilise la base sans la modifier.
+"""FuelLog : écrans et API métier.
 
-- Auth : `login_required` (pages) + garde 401 JSON pour /api/* (comme la base).
-- DB   : `panel.db.get_db()` (SQLite partagé). Cloisonnement par `compte_id`.
-- Thème/layout : templates qui étendent `base.html`.
+- Identité : panel.comptes (passerelle Authentik, compte retrouvé par e-mail).
+  `compte_requis` sur chaque page et chaque API ; `admin_requis` pour la mise à jour.
+- DB : panel.db.get_db() (SQLite). Données rangées par `compte_id`.
+- Page : une seule page (app/templates/fuellog.html) au design « Encre ».
 """
 
 from __future__ import annotations
 
-import functools
 import io
 import json
 import os
 import time
 import uuid
 
-from flask import (Blueprint, current_app, jsonify, redirect, render_template,
-                   request, send_from_directory, url_for)
+from flask import (Blueprint, abort, current_app, jsonify, render_template,
+                   request, send_from_directory)
 
-from panel.auth import (cf_diagnostic, current_compte, get_compte,
-                        is_super_admin, local_login_enabled, login_required)
+import passerelle_auth as pa
+from panel.comptes import admin_requis, compte_courant, compte_requis
 from panel.db import get_db
-from panel.settings import cf_config, get_setting, normalize_team, set_setting
+from panel.settings import get_setting, set_setting
 
 bp = Blueprint("app", __name__, static_folder="static",
                static_url_path="/app-static", template_folder="templates")
 
 ALLOWED_MIME = {"image/jpeg", "image/png", "application/pdf"}
+CARBURANTS = ("E10", "SP95", "SP98", "Diesel", "E85")
 GOV_URL = ("https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/"
            "prix-des-carburants-en-france-flux-instantane-v2/records")
+LIEN_MON_COMPTE = "https://auth.super-nono.cc/if/user/"
+
+# Les API sont réservées aux personnes connectées par la passerelle (compte actif).
+api_login_required = compte_requis
 
 
 # ─────────────────────────── utilitaires ────────────────────────────────────
@@ -38,17 +43,7 @@ def uploads_dir() -> str:
 
 
 def cid() -> int:
-    return current_compte()["id"]
-
-
-def api_login_required(view):
-    @functools.wraps(view)
-    def wrapped(*args, **kwargs):
-        c = current_compte()
-        if c is None or c["etat"] != "actif":
-            return jsonify({"error": "Non authentifié"}), 401
-        return view(*args, **kwargs)
-    return wrapped
+    return compte_courant()["id"]
 
 
 def rows(sql, params=()):
@@ -86,120 +81,48 @@ def prix_valide(v):
         return None
 
 
-# ─────────────────────────── réglages app ───────────────────────────────────
-@bp.app_context_processor
-def _reglages_ctx():
-    return {"app_carburant": get_setting("app_carburant", "E10")}
+def carburant_du_compte() -> str:
+    """Carburant présélectionné à la saisie : réglage du compte, sinon l'ancien réglage du site."""
+    v = get_setting(f"carburant:{cid()}") or get_setting("app_carburant", "E10")
+    return v if v in CARBURANTS else "E10"
 
 
-# ─────────────────────────── écran principal ────────────────────────────────
+# ─────────────────────────── page ───────────────────────────────────────────
 @bp.route("/")
-@login_required
+@compte_requis
 def dashboard():
     ensure_seed(cid())
-    # Bloc « Accès & sécurité » (onglet Gestion) : réservé au super-admin.
-    secu = is_super_admin()
-    cf = cf_diag = None
-    has_password = allow_local = False
-    if secu:
-        cf = cf_config()
-        cf_diag = cf_diagnostic()
-        has_password = bool(get_setting("admin_mdp_hash"))
-        allow_local = local_login_enabled()
-    return render_template("dashboard.html", compte=current_compte(),
-                           secu=secu, cf=cf, cf_diag=cf_diag,
-                           has_password=has_password, allow_local=allow_local)
+    return render_template("fuellog.html", carburant=carburant_du_compte(),
+                           lien_mon_compte=LIEN_MON_COMPTE, lien_deconnexion=pa.LIEN_DECONNEXION,
+                           carburants=CARBURANTS)
 
 
 @bp.route("/uploads/<path:filename>")
-@login_required
+@compte_requis
 def uploads(filename):
+    # Seulement les factures des entretiens du compte.
+    if not one("SELECT ef.id FROM entretien_fichiers ef JOIN entretiens e ON e.id = ef.entretien_id "
+               "WHERE ef.filename = ? AND e.compte_id = ?", (filename, cid())):
+        abort(404)
     return send_from_directory(uploads_dir(), filename)
 
 
-@bp.route("/reglages/enregistrer", methods=["POST"])
-@login_required
+# ─────────────────────────── réglages ───────────────────────────────────────
+@bp.route("/api/reglages", methods=["GET"])
+@compte_requis
+def reglages_lire():
+    return jsonify({"carburant": carburant_du_compte()})
+
+
+@bp.route("/api/reglages", methods=["PUT"])
+@compte_requis
 def reglages_enregistrer():
-    set_setting("app_carburant", (request.form.get("app_carburant") or "E10").strip())
-    from flask import flash
-    flash("Réglage enregistré.", "success")
-    return redirect(url_for("app.dashboard"))
-
-
-# ─────────────────────────── ACCÈS & SÉCURITÉ ───────────────────────────────
-# Écran natif « Accès & sécurité » (onglet Gestion) : configuration Cloudflare
-# Access + mot de passe local. On RÉUTILISE le noyau testé (panel.auth) — jamais
-# on ne réécrit la vérification JWT ni le hachage. La config et le mot de passe
-# (hashé) sont stockés dans app_settings (panel.settings).
-
-def _secu_gate():
-    """Réservé au super-admin (mono-utilisateur authentifié)."""
-    if not is_super_admin():
-        return "Réservé au super-admin.", 403
-    return None
-
-
-@bp.route("/api/secu/cf-test", methods=["POST"])
-@api_login_required
-def cf_test():
-    """Bouton « Tester » : diagnostic en direct des valeurs saisies (sans enregistrer).
-
-    Chemin distinct de la route base `/api/cf-test` (accounts.cf_test) pour éviter
-    toute collision d'URL ; la logique s'appuie sur le même noyau `cf_diagnostic`.
-    """
-    err = _secu_gate()
-    if err:
-        return jsonify({"error": err[0]}), err[1]
     d = request.get_json(silent=True) or {}
-    team = normalize_team(d.get("team", ""))
-    aud = (d.get("aud", "") or "").strip()
-    return jsonify(cf_diagnostic(team=team, aud=aud))
-
-
-@bp.route("/reglages/cloudflare", methods=["POST"])
-@login_required
-def reglages_cloudflare():
-    """Enregistre la config Cloudflare (équipe/AUD/vérif) dans le store (app_settings)."""
-    from flask import flash
-    if not is_super_admin():
-        flash("Réservé au super-admin.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    set_setting("cf_team", normalize_team(request.form.get("team", "")))
-    set_setting("cf_aud", (request.form.get("aud", "") or "").strip())
-    set_setting("cf_verify", "1" if request.form.get("verify") else "0")
-    # Accès local (case à cocher du même formulaire) : décoché = entrée Cloudflare
-    # uniquement. On enregistre l'état ; le secours reste récupérable côté serveur
-    # (python manage.py local_login on) pour éviter tout verrouillage définitif.
-    set_setting("allow_local", "1" if request.form.get("allow_local") else "0")
-    flash("Configuration Cloudflare enregistrée.", "success")
-    return redirect(url_for("app.dashboard") + "#gestion")
-
-
-@bp.route("/reglages/mot-de-passe", methods=["POST"])
-@login_required
-def reglages_mot_de_passe():
-    """Change le mot de passe local (secours LAN), hashé dans le store (app_settings)."""
-    from flask import flash
-    from werkzeug.security import check_password_hash, generate_password_hash
-    if not is_super_admin():
-        flash("Réservé au super-admin.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    actuel = request.form.get("actuel", "")
-    nouveau = request.form.get("nouveau", "")
-    confirme = request.form.get("confirme", "")
-    courant = get_setting("admin_mdp_hash")
-    if courant and not check_password_hash(courant, actuel):
-        flash("Mot de passe actuel incorrect.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    if len(nouveau) < 8:
-        flash("Le nouveau mot de passe doit faire au moins 8 caractères.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    if nouveau != confirme:
-        flash("La confirmation ne correspond pas.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    set_setting("admin_mdp_hash", generate_password_hash(nouveau))
-    flash("Mot de passe mis à jour.", "success")
-    return redirect(url_for("app.dashboard") + "#gestion")
+    carb = str(d.get("carburant") or "")
+    if carb not in CARBURANTS:
+        return jsonify({"error": "Carburant inconnu."}), 400
+    set_setting(f"carburant:{cid()}", carb)
+    return jsonify({"ok": True, "carburant": carb})
 
 
 # ─────────────────────────── MISE À JOUR ────────────────────────────────────
@@ -207,17 +130,14 @@ UPDATE_BRANCH = "main"  # branche de référence tirée par le bouton « Mettre 
 
 
 @bp.route("/api/maj", methods=["POST"])
-@api_login_required
+@admin_requis
 def maj():
-    """Met à jour l'app depuis origin/<UPDATE_BRANCH>, réinstalle les deps, recharge.
+    """Met à jour l'app depuis origin/<UPDATE_BRANCH>, réinstalle les dépendances, recharge.
 
-    Tourne sous l'utilisateur du service (qui possède le dépôt) → git/pip sans
-    sudo ; le rechargement se fait par SIGHUP au master gunicorn (pas de sudo)."""
-    import os
+    Réservé aux administrateurs. Tourne sous l'utilisateur du service (qui possède
+    le dépôt) ; le rechargement se fait par SIGHUP au processus principal de gunicorn."""
     import signal
     import subprocess
-    if not is_super_admin():
-        return jsonify({"error": "Réservé au super-admin."}), 403
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if not os.path.isdir(os.path.join(root, ".git")):
         return jsonify({"ok": False, "error": f"{root} n'est pas un dépôt git."}), 400
@@ -230,8 +150,6 @@ def maj():
         except Exception as exc:
             return {"code": -1, "out": "", "err": str(exc)}
 
-    # On tire la branche de référence puis on aligne le dépôt sur FETCH_HEAD
-    # (robuste même si le clone ne suit pas encore origin/<branch>).
     fetch = run(["git", "fetch", "origin", UPDATE_BRANCH], 120)
     reset = run(["git", "reset", "--hard", "FETCH_HEAD"], 60)
     venv_pip = os.path.join(root, ".venv", "bin", "pip")

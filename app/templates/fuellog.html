@@ -1,0 +1,517 @@
+{%- macro ic(nom, classe="") -%}
+<svg class="i{{ ' ' ~ classe if classe }}" aria-hidden="true"><use href="#i-{{ nom }}"/></svg>
+{%- endmacro -%}
+<!doctype html>
+<html lang="fr" data-accent-defaut="lavande">
+<head>
+{% set feuilles_vendor = [url_for('app.static', filename='vendor/leaflet.css')] %}
+{% include "_head.html" %}
+  <title>FuelLog</title>
+</head>
+<body>
+{% include "icones.svg" %}
+<!-- Icônes propres à FuelLog (même trait que le sprite « encre »). -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-fuel" viewBox="0 0 24 24"><path d="M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h12M4 10h10"/><path d="M14 8h1.5a2 2 0 0 1 2 2v6a1.5 1.5 0 0 0 3 0V9l-2.5-3"/></symbol>
+  <symbol id="i-car" viewBox="0 0 24 24"><path d="M5 17H3.5v-4.5L5.5 7h11l3 5.5H21V17h-1.5"/><path d="M9 17h6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8.5 7h7M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5V18M8.5 18h3.5"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19.5 10c0 6-7.5 11.5-7.5 11.5S4.5 16 4.5 10a7.5 7.5 0 0 1 15 0z"/><circle cx="12" cy="10" r="2.6"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6.5v14l6-3 6 3 6-3v-14l-6 3-6-3z"/><path d="M9 3.5v14M15 6.5v14"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-euro" viewBox="0 0 24 24"><path d="M4 10h11M4 14h9"/><path d="M18.5 6.5A7 7 0 0 0 7 12a7 7 0 0 0 11.5 5.5"/></symbol>
+</svg>
+
+<div class="app">
+  <!-- Menu de gauche : ordinateur (1000 px et plus). -->
+  <aside class="side" aria-label="Menu principal">
+    <div class="ligne">
+      <a class="brand" href="#historique" aria-label="FuelLog, accueil"><img class="logo" src="/icones/icone-192.png" alt="" width="30" height="30"><span class="wm">Fuel<b>Log</b></span></a>
+    </div>
+    <button class="side-search" type="button" data-encre-recherche>{{ ic("search", "s18") }}Rechercher…<span class="kbd">Ctrl K</span></button>
+    <button type="button" class="btn pri w fl-side-plein" data-action="nouveau-plein">{{ ic("plus", "s18") }}Nouveau plein</button>
+    <nav aria-label="Pages">
+      <a class="side-it" href="#historique" data-page="historique">{{ ic("clock") }}<span class="nom">Historique</span><span class="n fl-n-attente" hidden></span></a>
+      <a class="side-it" href="#stats" data-page="stats">{{ ic("chart") }}<span class="nom">Statistiques</span></a>
+      <a class="side-it" href="#stations" data-page="stations">{{ ic("fuel") }}<span class="nom">Stations</span></a>
+      <a class="side-it" href="#entretien" data-page="entretien">{{ ic("wrench") }}<span class="nom">Entretien</span></a>
+      <a class="side-it" href="#estimation" data-page="estimation">{{ ic("calc") }}<span class="nom">Estimation</span></a>
+      <a class="side-it" href="#precision" data-page="precision">{{ ic("target") }}<span class="nom">Précision ODB</span></a>
+      <a class="side-it" href="#reglages" data-page="reglages">{{ ic("gear") }}<span class="nom">Réglages</span></a>
+    </nav>
+    <div class="side-foot">
+      <div class="side-compte">
+        <span class="av" aria-hidden="true">{{ (compte.nom or compte.email)[:1]|upper }}</span><span title="{{ compte.email }}">{{ compte.nom or compte.email }}</span>
+        <a class="ib" href="{{ lien_deconnexion }}" title="Se déconnecter" aria-label="Se déconnecter">{{ ic("logout", "s18") }}</a>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <!-- Barre du haut : téléphone et tablette. -->
+    <header class="top">
+      <a class="brand" href="#historique" aria-label="FuelLog, accueil"><img class="logo" src="/icones/icone-192.png" alt="" width="30" height="30"><span class="wm">Fuel<b>Log</b></span></a>
+      <span class="esp"></span>
+      <button class="ib" type="button" data-encre-recherche aria-label="Rechercher">{{ ic("search") }}</button>
+      <button class="ib" type="button" data-action="nouveau-plein" aria-label="Nouveau plein">{{ ic("plus") }}</button>
+    </header>
+
+    <main class="pages">
+      <!-- Véhicule affiché, commun à toutes les pages (sauf Réglages). -->
+      <div class="fl-veh" id="fl-veh">
+        <label class="fl-veh-choix">{{ ic("car", "s18 acc") }}<span class="sr">Véhicule</span>
+          <select class="select" id="vehicule-select" aria-label="Véhicule"></select>
+        </label>
+        <div class="fl-veh-total"><b id="h-total">—</b><span>dépensé au total</span></div>
+      </div>
+
+      <!-- ===================================================== HISTORIQUE -->
+      <section class="page" data-page="historique" aria-label="Historique">
+        <div class="page-h">
+          <h1 class="page-t">Historique</h1>
+          <span class="esp"></span>
+          <button type="button" class="btn pri sm" data-action="nouveau-plein">{{ ic("plus", "s18") }}Nouveau plein</button>
+        </div>
+
+        <div class="carte fl-attente" id="phase1-banner" hidden>
+          <div class="fl-attente-h">
+            <span class="fl-pulse" aria-hidden="true"></span>
+            <div class="fl-attente-t">
+              <b><span id="phase1-date">—</span> <span class="fl-tag" id="phase1-type">SP95</span> <span class="fl-tag ajout" id="phase1-ajout" hidden>Ajout</span></b>
+              <small id="phase1-sub">Plein en attente : la phase 2 est à compléter au prochain plein</small>
+            </div>
+          </div>
+          <div class="fl-attente-d">
+            <div><span class="lbl-mono">Départ</span><b id="phase1-km">—</b></div>
+            <div><span class="lbl-mono">ODB</span><b id="phase1-odb">—</b></div>
+            <div><span class="lbl-mono">Payé</span><b id="phase1-total">—</b></div>
+            <div><span class="lbl-mono">Station</span><b id="phase1-station">—</b></div>
+          </div>
+          <div class="ligne">
+            <button type="button" class="btn prg sm" id="btn-phase1-p2">{{ ic("check", "s18") }}Compléter la phase 2</button>
+            <button type="button" class="btn sm gh" id="btn-phase1-edit">{{ ic("edit", "s18") }}Modifier</button>
+          </div>
+        </div>
+
+        <div class="sec-h"><h2 class="sec-t">Pleins complets</h2><span class="esp"></span><button type="button" class="btn xs gh dn" id="btn-tout-effacer">{{ ic("trash", "s16") }}Tout effacer</button></div>
+        <div class="liste-r fl-histo" id="histo-rows"></div>
+      </section>
+
+      <!-- ===================================================== STATS -->
+      <section class="page" data-page="stats" aria-label="Statistiques">
+        <div class="page-h">
+          <h1 class="page-t">Statistiques</h1>
+          <span class="esp"></span>
+          <label class="sr" for="stats-year">Période</label>
+          <select class="select fl-periode" id="stats-year"></select>
+        </div>
+        <div class="sec-h"><h2 class="sec-t">Dépenses</h2></div>
+        <div class="tuiles">
+          <div class="tuile"><div class="k">{{ ic("euro", "s16") }}Total dépensé</div><div class="v"><span id="st-total">—</span><small>€</small></div></div>
+          <div class="tuile"><div class="k">{{ ic("fuel", "s16") }}Total litres</div><div class="v"><span id="st-litres">—</span><small>L</small></div></div>
+          <div class="tuile"><div class="k">{{ ic("chart", "s16") }}Prix moyen</div><div class="v"><span id="st-prixmoy">—</span><small>€/L</small></div></div>
+          <div class="tuile"><div class="k">{{ ic("map", "s16") }}Km totaux</div><div class="v"><span id="st-km">—</span><small>km</small></div></div>
+        </div>
+        <div class="sec-h"><h2 class="sec-t">Par plein</h2></div>
+        <div class="tuiles">
+          <div class="tuile"><div class="k">Dernier prix au litre</div><div class="v"><span id="s-prixL">—</span><small>€/L</small></div></div>
+          <div class="tuile"><div class="k">Km moyens par plein</div><div class="v"><span id="s-km-moy">—</span><small>km</small></div></div>
+          <div class="tuile"><div class="k">Dépense moyenne</div><div class="v"><span id="s-dep-moy">—</span><small>€</small></div></div>
+          <div class="tuile"><div class="k">Précision ODB</div><div class="v"><span id="s-prec">—</span></div><div class="s">moyenne</div></div>
+        </div>
+        <div class="sec-h"><h2 class="sec-t">Consommation et rythme</h2></div>
+        <div class="tuiles">
+          <div class="tuile"><div class="k">Consommation moyenne</div><div class="v"><span id="st-conso">—</span><small>L/100</small></div></div>
+          <div class="tuile"><div class="k">Coût moyen</div><div class="v"><span id="st-cout">—</span><small>€/100 km</small></div></div>
+          <div class="tuile"><div class="k">Fréquence</div><div class="v"><span id="st-jours">—</span><small>jours</small></div><div class="s">entre deux pleins</div></div>
+          <div class="tuile"><div class="k">Projection annuelle</div><div class="v"><span id="st-proj">—</span><small>€</small></div><div class="s">estimée sur un an</div></div>
+          <div class="tuile"><div class="k">Dépense par mois</div><div class="v"><span id="st-dep-mois">—</span><small>€</small></div></div>
+          <div class="tuile"><div class="k">Km par mois</div><div class="v"><span id="st-km-mois">—</span><small>km</small></div></div>
+        </div>
+        <div class="fl-graphes">
+          <div class="bloc fl-graphe"><div class="lbl-mono">Consommation par plein (L/100 km)</div><canvas id="cL"></canvas></div>
+          <div class="bloc fl-graphe"><div class="lbl-mono">Dépenses par mois (€)</div><canvas id="cM"></canvas></div>
+          <div class="bloc fl-graphe"><div class="lbl-mono">Dépense par plein (€)</div><canvas id="cD"></canvas></div>
+          <div class="bloc fl-graphe"><div class="lbl-mono">Prix au litre (€)</div><canvas id="cP"></canvas></div>
+          <div class="bloc fl-graphe"><div class="lbl-mono">Km parcourus par plein</div><canvas id="cK"></canvas></div>
+        </div>
+      </section>
+
+      <!-- ===================================================== PRÉCISION -->
+      <section class="page" data-page="precision" aria-label="Précision ODB">
+        <div class="page-h"><h1 class="page-t">Précision ODB</h1></div>
+        <p class="intro-p">Compare l'autonomie annoncée par l'ordinateur de bord (ODB) à la distance vraiment parcourue, plus ce qu'il annonçait encore au plein suivant.</p>
+        <div class="carte fl-prec-carte">
+          <div class="fl-jauge">
+            <svg width="96" height="96" viewBox="0 0 90 90" aria-hidden="true">
+              <circle class="fl-jauge-fond" cx="45" cy="45" r="37"/>
+              <circle class="fl-jauge-val" id="gauge-circle" cx="45" cy="45" r="37" stroke-dasharray="233" stroke-dashoffset="233"/>
+            </svg>
+            <div class="fl-jauge-t"><b id="gauge-pct">—</b><span>moyenne</span></div>
+          </div>
+          <p class="soft" id="prec-desc">Complète la phase 2 d'un plein pour voir l'analyse.</p>
+        </div>
+        <div class="bloc fl-graphe"><div class="lbl-mono">Précision par plein (%)</div><canvas id="cPrec"></canvas></div>
+        <div class="sec-h"><h2 class="sec-t">Détail par plein</h2></div>
+        <div class="liste-r" id="prec-table"></div>
+      </section>
+
+      <!-- ===================================================== STATIONS -->
+      <section class="page" data-page="stations" aria-label="Stations">
+        <div class="page-h"><h1 class="page-t">Stations</h1></div>
+        <div class="seg fl-seg-l" role="group" aria-label="Stations">
+          <button type="button" class="on" data-stations="proches">{{ ic("pin", "s18") }}Proches</button><button type="button" data-stations="favoris">{{ ic("star", "s18") }}Favoris</button>
+        </div>
+
+        <div id="s-tab-proches">
+          <form class="ligne fl-cherche" id="form-stations">
+            <label class="champ">{{ ic("search", "s18") }}<input type="search" id="stations-search" placeholder="Ville ou code postal" aria-label="Ville ou code postal" enterkeyhint="search"></label>
+            <button type="submit" class="btn">Rechercher</button>
+            <button type="button" class="btn ico" id="btn-me-localiser" aria-label="Autour de moi" title="Autour de moi">{{ ic("pin", "s18") }}</button>
+          </form>
+          <div class="chips fl-carbu" data-carbu-groupe>
+            <button type="button" class="chip on" data-carbu="E10">E10</button>
+            <button type="button" class="chip" data-carbu="SP95">SP95 (E5)</button>
+            <button type="button" class="chip" data-carbu="SP98">SP98</button>
+            <button type="button" class="chip" data-carbu="Diesel">Diesel</button>
+            <button type="button" class="chip" data-carbu="E85">E85</button>
+          </div>
+          <div class="seg fl-tri" role="group" aria-label="Trier">
+            <button type="button" class="on" data-tri="distance">{{ ic("pin", "s16") }}Plus proche</button><button type="button" data-tri="price">{{ ic("euro", "s16") }}Moins cher</button>
+          </div>
+          <div id="stations-loading" class="fl-chargement" hidden><div class="sk ln"></div><div class="sk ln"></div><div class="sk ln t"></div><span class="petit muted">Recherche des stations proches…</span></div>
+          <div id="stations-error" class="bandeau-c" hidden></div>
+          <div id="stations-content" hidden>
+            <div id="stations-map" class="fl-carte"></div>
+            <div class="fl-poignee" id="map-resize-handle" role="separator" aria-label="Agrandir ou réduire la carte">{{ ic("grip", "s18") }}</div>
+            <div class="sec-h"><h2 class="sec-t">À proximité</h2></div>
+            <div id="stations-list" class="fl-stations"></div>
+            <button type="button" id="btn-voir-plus-s" class="btn w gh" hidden>Voir plus</button>
+          </div>
+        </div>
+
+        <div id="s-tab-favoris" hidden>
+          <form class="ligne fl-cherche" id="form-fav-id">
+            <label class="champ">{{ ic("hash", "s18") }}<input type="text" id="fav-id-input" placeholder="Numéro de station (ex. 34170004)" inputmode="numeric" aria-label="Numéro de station"></label>
+            <button type="submit" class="btn">{{ ic("plus", "s18") }}Ajouter</button>
+          </form>
+          <div class="chips fl-carbu" data-carbu-groupe>
+            <button type="button" class="chip on" data-carbu="E10">E10</button>
+            <button type="button" class="chip" data-carbu="SP95">SP95 (E5)</button>
+            <button type="button" class="chip" data-carbu="SP98">SP98</button>
+            <button type="button" class="chip" data-carbu="Diesel">Diesel</button>
+            <button type="button" class="chip" data-carbu="E85">E85</button>
+          </div>
+          <div id="favoris-stations-list" class="fl-stations"></div>
+          <div id="favoris-stations-empty" class="vide" hidden>{{ ic("star") }}<b>Aucune station favorite</b><span>Ajoute-en depuis « Proches » avec l'étoile, ou par son numéro.</span></div>
+        </div>
+      </section>
+
+      <!-- ===================================================== ENTRETIEN -->
+      <section class="page" data-page="entretien" aria-label="Entretien">
+        <div class="page-h">
+          <h1 class="page-t">Carnet d'entretien</h1>
+          <span class="esp"></span>
+          <button type="button" class="btn sm" id="btn-export-pdf">{{ ic("file", "s18") }}Exporter en PDF</button>
+          <button type="button" class="btn pri sm" id="btn-nouvel-entretien">{{ ic("plus", "s18") }}Ajouter</button>
+        </div>
+        <p class="intro-p" id="entretien-total">0 intervention</p>
+        <div id="entretien-list" class="fl-entretiens"></div>
+      </section>
+
+      <!-- ===================================================== ESTIMATION -->
+      <section class="page" data-page="estimation" aria-label="Estimation">
+        <div class="page-h"><h1 class="page-t">Estimation de trajet</h1></div>
+        <p class="intro-p">Estime ta consommation et ta dépense pour un nombre de kilomètres, d'après tes moyennes réelles.</p>
+        <div class="bloc">
+          <div class="form fl-deux">
+            <div><label class="lbl" for="estim-vehicule">Véhicule</label><select class="select" id="estim-vehicule"></select></div>
+            <div><label class="lbl" for="estim-km">Kilomètres prévus</label><input class="input" type="number" id="estim-km" min="0" inputmode="numeric" placeholder="Ex. : 500"></div>
+          </div>
+          <p class="petit soft fl-estim-base">Consommation moyenne : <b id="estim-conso-moy">—</b> · Prix moyen : <b id="estim-prix-moy">—</b></p>
+        </div>
+        <div class="bandeau-c" id="estim-warn" hidden></div>
+        <div class="tuiles fl-trois" id="estim-results" hidden>
+          <div class="tuile"><div class="k">{{ ic("fuel", "s16") }}Litres</div><div class="v" id="estim-litres">—</div><div class="s">estimés</div></div>
+          <div class="tuile"><div class="k">{{ ic("euro", "s16") }}Dépense</div><div class="v"><span id="estim-cout">—</span><small>€</small></div></div>
+          <div class="tuile"><div class="k">{{ ic("refresh", "s16") }}Pleins</div><div class="v" id="estim-pleins">—</div><div class="s">environ</div></div>
+        </div>
+      </section>
+
+      <!-- ===================================================== RÉGLAGES -->
+      <section class="page" data-page="reglages" aria-label="Réglages">
+        <div class="page-h"><h1 class="page-t">Réglages</h1></div>
+        <div class="reglages" id="reglages">
+          <div class="reg-liste">
+            <div>
+              <div class="reg-g">Mon compte</div>
+              <div class="liste-r">
+                <a class="li" href="#reglages/apparence" data-reg="apparence"><span class="li-ic acc">{{ ic("palette") }}</span><span class="tx">Apparence<small>Couleur, thème</small></span>{{ ic("chev", "s18 muted") }}</a>
+                <a class="li" href="#reglages/compte" data-reg="compte"><span class="li-ic">{{ ic("user") }}</span><span class="tx">Mon compte<small>{{ compte.email }}</small></span>{{ ic("chev", "s18 muted") }}</a>
+                <a class="li" href="#reglages/installer" data-reg="installer"><span class="li-ic">{{ ic("download") }}</span><span class="tx">Sur le téléphone<small>Ajouter à l'écran d'accueil</small></span>{{ ic("chev", "s18 muted") }}</a>
+              </div>
+            </div>
+            <div>
+              <div class="reg-g">FuelLog</div>
+              <div class="liste-r">
+                <a class="li" href="#reglages/saisie" data-reg="saisie"><span class="li-ic">{{ ic("fuel") }}</span><span class="tx">Saisie d'un plein<small>Carburant proposé</small></span>{{ ic("chev", "s18 muted") }}</a>
+                <a class="li" href="#reglages/vehicules" data-reg="vehicules"><span class="li-ic">{{ ic("car") }}</span><span class="tx">Mes véhicules<small>Ajouter, renommer, supprimer</small></span>{{ ic("chev", "s18 muted") }}</a>
+                <a class="li" href="#reglages/types" data-reg="types"><span class="li-ic">{{ ic("wrench") }}</span><span class="tx">Types d'entretien<small>La liste proposée à la saisie</small></span>{{ ic("chev", "s18 muted") }}</a>
+                <a class="li" href="#reglages/donnees" data-reg="donnees"><span class="li-ic">{{ ic("layers") }}</span><span class="tx">Mes données<small>Export CSV, sauvegarde, restauration</small></span>{{ ic("chev", "s18 muted") }}</a>
+              </div>
+            </div>
+            {% if compte.admin %}
+            <div>
+              <div class="reg-g">Administration</div>
+              <div class="liste-r">
+                <a class="li" href="#reglages/maj" data-reg="maj"><span class="li-ic">{{ ic("refresh") }}</span><span class="tx">Mise à jour<small>Version {{ version }}</small></span>{{ ic("chev", "s18 muted") }}</a>
+              </div>
+            </div>
+            {% endif %}
+            <div>
+              <div class="liste-r">
+                <a class="li dn" href="{{ lien_deconnexion }}"><span class="li-ic">{{ ic("logout") }}</span><span class="tx">Se déconnecter<small>De tous les sites</small></span></a>
+              </div>
+            </div>
+          </div>
+
+          <div class="reg-det">
+            <a class="btn sm gh reg-retour" href="#reglages">{{ ic("chevl", "s18") }}Réglages</a>
+
+            <section class="carte reg-panneau" data-panneau="apparence">
+              <h2>{{ ic("palette", "s22 acc") }}Apparence</h2>
+              <p class="intro">Tout s'enregistre dès que tu changes un réglage, sur cet appareil.</p>
+              <div class="reg-sec">
+                <div class="lbl-mono">Couleur d'accent</div>
+                <div class="pastilles" data-encre-accent role="radiogroup" aria-label="Couleur d'accent">
+                  <button type="button" class="past" data-v="or" role="radio"><i></i>Or</button>
+                  <button type="button" class="past" data-v="ambre" role="radio"><i></i>Ambre</button>
+                  <button type="button" class="past" data-v="corail" role="radio"><i></i>Corail</button>
+                  <button type="button" class="past" data-v="menthe" role="radio"><i></i>Menthe</button>
+                  <button type="button" class="past" data-v="lavande" role="radio"><i></i>Lavande</button>
+                </div>
+              </div>
+              <div class="reg-sec">
+                <div class="lbl-mono">Thème</div>
+                <div class="seg" data-encre-theme role="group" aria-label="Thème">
+                  <button type="button" data-v="auto">Automatique</button><button type="button" data-v="clair">Clair</button><button type="button" data-v="sombre">Sombre</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="compte" hidden>
+              <h2>{{ ic("user", "s22 acc") }}Mon compte</h2>
+              <p class="intro">Ton compte est le même pour tous les sites de super-nono.cc. Mot de passe et connexion Google se règlent dans Authentik.</p>
+              <div class="reg-l"><div class="tx"><b><!--email_off-->{{ compte.nom or compte.email }}<!--/email_off--></b><span><!--email_off-->{{ compte.email }}<!--/email_off--></span></div>{% if compte.admin %}<span class="role-badge role-super">Admin</span>{% else %}<span class="role-badge role-membre">Membre</span>{% endif %}</div>
+              <div class="ligne" style="margin-top: 14px">
+                <a class="btn pri" href="{{ lien_mon_compte }}">{{ ic("key", "s18") }}Mot de passe et Google</a>
+                <a class="btn" href="{{ lien_deconnexion }}">{{ ic("logout", "s18") }}Se déconnecter</a>
+              </div>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="installer" hidden>
+              <h2>{{ ic("download", "s22 acc") }}Sur le téléphone</h2>
+              <p class="intro">FuelLog s'installe comme une appli, sans passer par un store.</p>
+              <div class="faq">
+                <details open><summary>{{ ic("help") }}Sur iPhone (Safari){{ ic("chev", "s18 chev") }}</summary><div class="rep"><p>Touche le bouton Partager, puis « Sur l'écran d'accueil ».</p></div></details>
+                <details><summary>{{ ic("help") }}Sur Android (Chrome){{ ic("chev", "s18 chev") }}</summary><div class="rep"><p>Touche les trois points en haut à droite, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».</p></div></details>
+              </div>
+              <button type="button" class="btn pri" id="installer-pwa" hidden style="margin-top: 14px">{{ ic("download", "s18") }}Installer maintenant</button>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="saisie" hidden>
+              <h2>{{ ic("fuel", "s22 acc") }}Saisie d'un plein</h2>
+              <p class="intro">Le carburant déjà choisi quand tu ouvres « Nouveau plein ». Enregistré dès que tu le changes.</p>
+              <div class="reg-sec">
+                <div class="lbl-mono">Carburant proposé</div>
+                <div class="seg fl-seg-carbu" id="reg-carburant" role="radiogroup" aria-label="Carburant proposé">
+                  {% for c in carburants %}<button type="button" data-v="{{ c }}" class="{{ 'on' if c == carburant }}">{{ c }}</button>{% endfor %}
+                </div>
+              </div>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="vehicules" hidden>
+              <h2>{{ ic("car", "s22 acc") }}Mes véhicules</h2>
+              <p class="intro">Chaque plein et chaque entretien est rattaché à un véhicule.</p>
+              <div class="liste-r" id="param-vehicules"></div>
+              <div class="ligne" style="margin-top: 14px"><button type="button" class="btn pri" id="btn-nouveau-vehicule">{{ ic("plus", "s18") }}Ajouter un véhicule</button></div>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="types" hidden>
+              <h2>{{ ic("wrench", "s22 acc") }}Types d'entretien</h2>
+              <p class="intro">Ils apparaissent dans la liste quand tu ajoutes un entretien.</p>
+              <div class="chips fl-chips-l" id="param-types"></div>
+              <form class="ligne fl-cherche" id="form-type" style="margin-top: 14px">
+                <input class="input" type="text" id="param-type-input" placeholder="Ex. : Vidange, Distribution…" aria-label="Nouveau type d'entretien">
+                <button type="submit" class="btn">{{ ic("plus", "s18") }}Ajouter</button>
+              </form>
+            </section>
+
+            <section class="carte reg-panneau" data-panneau="donnees" hidden>
+              <h2>{{ ic("layers", "s22 acc") }}Mes données</h2>
+              <p class="intro">Le tableur (CSV) s'ouvre dans Excel, Sheets ou Numbers. La sauvegarde contient tout : véhicules, pleins, entretiens, favoris et factures.</p>
+              <div class="reg-l"><div class="tx"><b>Pleins en CSV</b><span>Du véhicule affiché</span></div><button type="button" class="btn sm" data-export-csv="pleins">{{ ic("download", "s16") }}Télécharger</button></div>
+              <div class="reg-l"><div class="tx"><b>Entretiens en CSV</b><span>Du véhicule affiché</span></div><button type="button" class="btn sm" data-export-csv="entretiens">{{ ic("download", "s16") }}Télécharger</button></div>
+              <div class="reg-l"><div class="tx"><b>Sauvegarde complète</b><span>Un fichier .json, à garder au chaud</span></div><button type="button" class="btn sm" id="btn-backup">{{ ic("download", "s16") }}Télécharger</button></div>
+              <div class="zone-d" style="margin-top: 16px">
+                <h3>{{ ic("alert", "s18") }}Restaurer une sauvegarde</h3>
+                <p>Remplace toutes tes données actuelles (véhicules, pleins, entretiens, favoris) par celles du fichier. Télécharge d'abord une sauvegarde.</p>
+                <button type="button" class="btn dn sm" style="margin-top: 12px" id="btn-restaurer">{{ ic("upload", "s16") }}Restaurer…</button>
+                <input type="file" id="import-file-input" accept="application/json,.json" hidden>
+              </div>
+            </section>
+
+            {% if compte.admin %}
+            <section class="carte reg-panneau" data-panneau="maj" hidden>
+              <h2>{{ ic("refresh", "s22 acc") }}Mise à jour</h2>
+              <p class="intro">Récupère la dernière version depuis GitHub (branche main), met à jour les dépendances et relance FuelLog.</p>
+              <div class="reg-l"><div class="tx"><b>Version en place</b><span>{{ version }}</span></div></div>
+              <pre class="bloc-code" id="maj-log" hidden></pre>
+              <div class="ligne" style="margin-top: 14px"><button type="button" class="btn pri" id="maj-btn">{{ ic("download", "s18") }}Mettre à jour</button></div>
+            </section>
+            {% endif %}
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- Barre d'onglets flottante : téléphone et tablette. -->
+<nav class="tabbar" aria-label="Navigation">
+  <a class="tab" href="#historique" data-page="historique"><span class="ti">{{ ic("clock", "s22") }}<i class="fl-pastille" id="tab-attente" hidden></i></span>Historique</a>
+  <a class="tab" href="#stats" data-page="stats"><span class="ti">{{ ic("chart", "s22") }}</span>Stats</a>
+  <a class="tab" href="#stations" data-page="stations"><span class="ti">{{ ic("fuel", "s22") }}</span>Stations</a>
+  <a class="tab" href="#entretien" data-page="entretien"><span class="ti">{{ ic("wrench", "s22") }}</span>Entretien</a>
+  <button class="tab" type="button" data-encre-plus="encre-plus" aria-haspopup="dialog"><span class="ti">{{ ic("dots", "s22") }}</span>Plus</button>
+</nav>
+
+<template id="encre-plus">
+  <div class="q-tuiles plus-t">
+    <button type="button" class="qt" data-action="nouveau-plein">{{ ic("plus", "s22") }}Nouveau plein</button>
+    <a class="qt" href="#estimation">{{ ic("calc", "s22") }}Estimation</a>
+    <a class="qt" href="#precision">{{ ic("target", "s22") }}Précision ODB</a>
+    <a class="qt" href="#reglages">{{ ic("gear", "s22") }}Réglages</a>
+  </div>
+  <div class="liste-r" style="margin-top: 12px">
+    <a class="li" href="#reglages/vehicules"><span class="li-ic">{{ ic("car") }}</span><span class="tx">Mes véhicules<small>Ajouter, renommer, supprimer</small></span>{{ ic("chev", "s18 muted") }}</a>
+    <a class="li" href="#reglages/donnees"><span class="li-ic">{{ ic("layers") }}</span><span class="tx">Mes données<small>Export, sauvegarde</small></span>{{ ic("chev", "s18 muted") }}</a>
+    <a class="li" href="{{ lien_mon_compte }}"><span class="li-ic">{{ ic("user") }}</span><span class="tx">Mon compte<small>Mot de passe, Google</small></span>{{ ic("external", "s18 muted") }}</a>
+    <a class="li dn" href="{{ lien_deconnexion }}"><span class="li-ic">{{ ic("logout") }}</span><span class="tx">Se déconnecter</span></a>
+  </div>
+</template>
+
+<!-- ===================================================== FEUILLES (formulaires) -->
+<template id="tpl-saisie">
+  <div class="form fl-form">
+    <div class="bandeau-c fl-km-notice" id="km-notice" hidden>{{ ic("pin", "s18") }}<span>Km de départ repris : <b id="km-notice-val">—</b> km</span></div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="f-date">Date</label><input class="input" type="date" id="f-date"></div>
+      <div><label class="lbl" for="f-type">Carburant</label>
+        <select class="select" id="f-type">
+          <option value="SP95">SP95 / E10</option><option value="SP98">SP98</option><option value="Diesel">Diesel</option><option value="E85">E85</option>
+        </select>
+      </div>
+    </div>
+    <div id="km-manual" hidden><label class="lbl" for="f-km-depart">Kilométrage de départ (premier plein)</label><input class="input" type="number" id="f-km-depart" placeholder="Ex. : 146716" min="0" inputmode="numeric"></div>
+    <div><label class="lbl" for="f-station-select">Station</label>
+      <select class="select" id="f-station-select"><option value="">Choisir une station</option></select>
+    </div>
+    <div id="f-station-manual" hidden><label class="lbl" for="f-station-manual-input">Nom de la station</label><input class="input" type="text" id="f-station-manual-input" placeholder="Ex. : Total, Leclerc…"></div>
+    <div class="carte fl-prix" id="prix-confirm" hidden>
+      <div class="fl-prix-h"><div><div class="lbl-mono">Prix proposé</div><small class="muted" id="prix-confirm-maj">—</small></div><b id="prix-confirm-val">—</b></div>
+      <p class="petit soft">{{ ic("alert", "s16") }} Le prix a peut-être changé depuis cette mise à jour.</p>
+      <div class="ligne"><button type="button" class="btn sm okb" id="btn-prix-ok">Utiliser ce prix</button><button type="button" class="btn sm gh" id="btn-prix-non">Saisir à la main</button></div>
+    </div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="f-estim">Autonomie ODB (km)</label><input class="input" type="number" id="f-estim" placeholder="Ex. : 866" min="0" inputmode="numeric"><p class="petit muted">Ce que la voiture affiche après le plein</p></div>
+      <div><label class="lbl" for="f-total">Prix total (€)</label><input class="input" type="number" id="f-total" placeholder="Ex. : 75.06" min="0" step="0.01" inputmode="decimal"></div>
+      <div><label class="lbl" for="f-litres">Litres (facultatif)</label><input class="input" type="number" id="f-litres" placeholder="Ex. : 42.5" min="0" step="0.01" inputmode="decimal"></div>
+      <div><label class="lbl" for="f-prixL">Prix au litre (facultatif)</label><input class="input" type="number" id="f-prixL" placeholder="Ex. : 1.829" min="0" step="0.001" inputmode="decimal"></div>
+    </div>
+    <label class="fl-coche"><input type="checkbox" class="sw" id="f-est-plein" checked><span>C'est un plein complet<small>Décoche si c'est juste un ajout</small></span></label>
+    <button type="button" class="btn pri w" id="btn-enregistrer-plein">{{ ic("check", "s18") }}Enregistrer</button>
+  </div>
+</template>
+
+<template id="tpl-p2">
+  <div class="form fl-form">
+    <p class="soft" id="modal-sub"></p>
+    <div><label class="lbl" for="m-km-total">Kilométrage total atteint (km)</label><input class="input" type="number" id="m-km-total" placeholder="Ex. : 147394" min="0" inputmode="numeric"><p class="petit muted">Le compteur au moment du prochain plein</p></div>
+    <div><label class="lbl" for="m-estim-restante">Autonomie ODB restante (km)</label><input class="input" type="number" id="m-estim-restante" placeholder="Ex. : 95" min="0" inputmode="numeric"><p class="petit muted">Ce que la voiture affiche en arrivant à la station</p></div>
+    <div class="ligne fl-actions"><button type="button" class="btn gh" data-fermer>Annuler</button><button type="button" class="btn pri" id="btn-valider-p2">{{ ic("check", "s18") }}Valider</button></div>
+  </div>
+</template>
+
+<template id="tpl-edit">
+  <div class="form fl-form">
+    <button type="button" class="btn sm prg" id="btn-repasser-p1">{{ ic("undo", "s18") }}Repasser en phase 1</button>
+    <div class="lbl-mono">Infos générales</div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="e-date">Date</label><input class="input" type="date" id="e-date"></div>
+      <div><label class="lbl" for="e-type">Carburant</label>
+        <select class="select" id="e-type"><option value="SP95">SP95 / E10</option><option value="SP98">SP98</option><option value="Diesel">Diesel</option><option value="E85">E85</option></select>
+      </div>
+    </div>
+    <div><label class="lbl" for="e-station">Station</label><input class="input" type="text" id="e-station"></div>
+    <div class="lbl-mono">Kilométrage</div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="e-km-depart">Km de départ</label><input class="input" type="number" id="e-km-depart" min="0" inputmode="numeric"></div>
+      <div><label class="lbl" for="e-km-total">Km total</label><input class="input" type="number" id="e-km-total" min="0" inputmode="numeric"><p class="petit muted">Vide = phase 1</p></div>
+    </div>
+    <div class="lbl-mono">Ordinateur de bord</div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="e-estim-plein">Autonomie annoncée (km)</label><input class="input" type="number" id="e-estim-plein" min="0" inputmode="numeric"></div>
+      <div><label class="lbl" for="e-estim-restante">Autonomie restante (km)</label><input class="input" type="number" id="e-estim-restante" min="0" inputmode="numeric"></div>
+    </div>
+    <div class="lbl-mono">Carburant</div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="e-total">Prix total (€)</label><input class="input" type="number" id="e-total" min="0" step="0.01" inputmode="decimal"></div>
+      <div><label class="lbl" for="e-litres">Litres</label><input class="input" type="number" id="e-litres" min="0" step="0.01" inputmode="decimal"></div>
+    </div>
+    <div><label class="lbl" for="e-prixL">Prix au litre (€)</label><input class="input" type="number" id="e-prixL" min="0" step="0.001" inputmode="decimal"></div>
+    <label class="fl-coche"><input type="checkbox" class="sw" id="e-est-plein" checked><span>C'est un plein complet<small>Décoche si c'est juste un ajout</small></span></label>
+    <div class="ligne fl-actions"><button type="button" class="btn gh" data-fermer>Annuler</button><button type="button" class="btn pri" id="btn-valider-edit">{{ ic("check", "s18") }}Enregistrer</button></div>
+  </div>
+</template>
+
+<template id="tpl-entretien">
+  <div class="form fl-form">
+    <div class="fl-deux">
+      <div><label class="lbl" for="ent-date">Date</label><input class="input" type="date" id="ent-date"></div>
+      <div><label class="lbl" for="ent-km">Kilométrage</label><input class="input" type="number" id="ent-km" min="0" inputmode="numeric"></div>
+      <div><label class="lbl" for="ent-categorie">Catégorie</label><select class="select" id="ent-categorie"></select></div>
+      <div><label class="lbl" for="ent-cout">Coût (€)</label><input class="input" type="number" id="ent-cout" min="0" step="0.01" inputmode="decimal"></div>
+    </div>
+    <div><label class="lbl" for="ent-commentaire">Commentaire</label><textarea class="input" id="ent-commentaire" rows="3" placeholder="Détails de l'intervention…"></textarea></div>
+    <div><label class="lbl" for="ent-files-input">Factures (photos ou PDF)</label><input class="input fl-fichier" type="file" id="ent-files-input" accept="image/jpeg,image/png,application/pdf" multiple><p class="petit muted">JPG, PNG ou PDF, 15 Mo au plus par fichier</p></div>
+    <div class="ligne fl-actions"><button type="button" class="btn gh" data-fermer>Annuler</button><button type="button" class="btn pri" id="ent-save-btn">{{ ic("check", "s18") }}Enregistrer</button></div>
+  </div>
+</template>
+
+<template id="tpl-vehicule">
+  <div class="form fl-form">
+    <div><label class="lbl" for="veh-nom">Nom</label><input class="input" type="text" id="veh-nom" placeholder="Ex. : Ma Clio"></div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="veh-marque">Marque</label><input class="input" type="text" id="veh-marque" placeholder="Renault"></div>
+      <div><label class="lbl" for="veh-modele">Modèle</label><input class="input" type="text" id="veh-modele" placeholder="Clio IV"></div>
+      <div><label class="lbl" for="veh-immat">Immatriculation</label><input class="input" type="text" id="veh-immat" placeholder="AB-123-CD"></div>
+      <div><label class="lbl" for="veh-annee">Année</label><input class="input" type="number" id="veh-annee" min="1950" max="2100" inputmode="numeric" placeholder="2018"></div>
+    </div>
+    <div class="ligne fl-actions"><button type="button" class="btn gh" data-fermer>Annuler</button><button type="button" class="btn pri" id="btn-valider-vehicule">{{ ic("check", "s18") }}Enregistrer</button></div>
+  </div>
+</template>
+
+<script type="application/json" id="fl-contexte">{{ {"carburant": carburant, "admin": compte.admin}|tojson }}</script>
+<script src="{{ url_for('app.static', filename='vendor/chart.umd.js') }}"></script>
+<script src="{{ url_for('app.static', filename='vendor/leaflet.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/precision.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/settings.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/stations.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/entretien.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/estimation.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/app.js') }}"></script>
+</body>
+</html>
