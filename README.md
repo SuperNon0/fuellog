@@ -66,7 +66,8 @@ bash passer-au-panel.sh ton.email@exemple.fr
 
 Le script vérifie tout d'abord, garde la base, les factures, le `.env` et l'unité systemd dans
 `/root/fuellog-avant-panel-<date>/`, puis passe à la nouvelle version. Au moindre problème, il
-remet tout comme avant. Il affiche à la fin la commande pour revenir en arrière à la main.
+remet tout comme avant et le vérifie. Si la console se ferme, il continue : le résultat est dans
+`journal.txt`, dans ce même dossier. Il affiche à la fin la commande pour revenir en arrière à la main.
 
 ## Brancher sur la Passerelle
 

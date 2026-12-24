@@ -16,7 +16,8 @@
 #  3. prend la branche et installe les dépendances ;
 #  4. complète le .env (anciens réglages mis en commentaire, rien n'est effacé) ;
 #  5. redémarre et vérifie que le site répond, protégé, avec toutes ses données.
-#  Au moindre échec, tout est remis comme avant.
+#  Au moindre échec, tout est remis comme avant, puis vérifié. Si la console se ferme,
+#  le passage continue : le résultat est dans /root/fuellog-avant-panel-<date>/journal.txt.
 #
 #  Revenir en arrière plus tard, à la main :
 #      bash /root/fuellog-avant-panel-<date>/passer-au-panel.sh --revenir /root/fuellog-avant-panel-<date>
@@ -35,12 +36,29 @@ ANCIENS_REGLAGES="CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD CF_VERIFY_JWT ALLOW_LOCAL_
 TABLES="vehicules types_entretien pleins entretiens entretien_fichiers favoris"
 
 SAUVE=""        # dossier de sauvegarde
+JOURNAL=""      # tout ce qui se passe à partir de la sauvegarde
 ETAPE="vérifications"
-TOUCHE=0        # 1 : l'installation a commencé à changer, un échec doit tout remettre
+AVANT=""        # le nombre de lignes de chaque table, avant
+TOUCHE=0        # 0 : rien n'a changé ; 1 : FuelLog est arrêté ; 2 : le code a changé ; 3 : retour demandé à la main
+DEMARRE=0       # 1 : la nouvelle version a tourné, elle a pu écrire dans la base
 
-log()  { echo -e "\033[1;36m[panel]\033[0m $*"; }
-ok()   { echo -e "\033[1;32m[ok]\033[0m $*"; }
-fail() { echo -e "\033[1;31m[erreur]\033[0m $*" >&2; exit 1; }
+# Écrit à l'écran et, dès qu'il existe, dans le journal. Une console fermée n'arrête rien.
+dire() {
+    if [[ -n $JOURNAL ]]; then echo -e "$*" || true; fi
+    { echo -e "$*" >&3; } 2>/dev/null || true
+}
+log()  { dire "\033[1;36m[panel]\033[0m $*"; }
+ok()   { dire "\033[1;32m[ok]\033[0m $*"; }
+fail() { dire "\033[1;31m[erreur]\033[0m $*"; exit 1; }
+exec 3>&1
+
+# À partir d'ici, tout va dans le journal ; fermer la console n'interrompt plus le passage.
+ouvrir_journal() {
+    JOURNAL=$1
+    trap '' HUP PIPE
+    exec >>"$JOURNAL" 2>&1
+    echo "--- $(date '+%Y-%m-%d %H:%M:%S')"
+}
 
 # Le dossier est au compte fuellog : git le refuse à root sans cette ligne.
 depot() { git -c safe.directory="$APP" -C "$APP" "$@"; }
@@ -52,17 +70,6 @@ lire_env() {
 
 base() { local b; b=$(lire_env DATABASE_PATH); b=${b:-$APP/data/fuellog.db}; [[ $b == /* ]] || b=$APP/$b; echo "$b"; }
 
-copier_base() {     # copie cohérente, même si un -wal traîne
-    python3 - "$1" "$2" <<'PY'
-import sqlite3, sys
-s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-d = sqlite3.connect(sys.argv[2])
-s.backup(d)
-assert d.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "base abîmée"
-d.close()
-PY
-}
-
 compter() {         # « pleins=47 vehicules=2 … », pour comparer avant et après
     python3 - "$1" $TABLES <<'PY'
 import sqlite3, sys
@@ -72,60 +79,141 @@ print(" ".join(f"{t}={db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0]}" fo
 PY
 }
 
+# copier_base <de> <vers> : la copie ne prend son nom qu'une fois complète et contrôlée.
+copier_base() {
+    local n
+    rm -f "$2.partiel" || return 1
+    python3 - "$1" "$2.partiel" <<'PY' || { rm -f "$2.partiel"; return 1; }
+import os, sqlite3, sys
+s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+d = sqlite3.connect(sys.argv[2])
+s.backup(d)
+if d.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    sys.exit("copie de la base abîmée")
+d.close()
+f = os.open(sys.argv[2], os.O_RDONLY)
+os.fsync(f)
+PY
+    n=$(compter "$1") && [[ -n $n && $(compter "$2.partiel") == "$n" ]] || { rm -f "$2.partiel"; return 1; }
+    mv -f "$2.partiel" "$2"
+}
+
+remplacer() { cp -p "$1" "$2.partiel" && mv -f "$2.partiel" "$2"; }       # jamais un fichier à moitié écrit
+
+reponse() { curl -s -o /dev/null --max-time 5 -w '%{http_code}' "http://127.0.0.1:$PORT$1" || true; }
+
 repond() {          # repond <chemin> <code attendu>
-    local i
-    for i in $(seq 1 "${ESSAIS:-30}"); do
-        if [[ $(curl -s -o /dev/null --max-time 3 -w '%{http_code}' "http://127.0.0.1:$PORT$1" || true) == "$2" ]]; then return 0; fi
+    local _
+    for _ in $(seq 1 "${ESSAIS:-30}"); do
+        [[ $(reponse "$1") != "$2" ]] || return 0
         sleep 1
     done
     return 1
 }
 
-vivant() {          # n'importe quelle réponse : l'ancienne version n'a pas toujours /sante
-    curl -s -o /dev/null --max-time 5 --retry "${ESSAIS:-30}" --retry-delay 1 --retry-connrefused "http://127.0.0.1:$PORT/"
-}
-
 dependances() { runuser -u "$COMPTE" -- "$APP/.venv/bin/pip" install --quiet --disable-pip-version-check -r "$APP/requirements.txt"; }
 
+place_libre() {     # avant d'arrêter quoi que ce soit : de quoi copier, installer et revenir
+    local b=$1 d base_ko=0 factures_ko=0 racine app
+    base_ko=$(du -ck "$b"* | tail -n1 | cut -f1)
+    d=$(dirname "$b")/uploads
+    [[ ! -d $d ]] || factures_ko=$(du -sk "$d" | cut -f1)
+    racine=$((base_ko + factures_ko + 51200))           # /root : la sauvegarde, et 50 Mo de marge
+    app=$((base_ko * 2 + 204800))                       # /opt : les copies de la base, et 200 Mo de marge
+    if [[ $(stat -c %d /root) == "$(stat -c %d "$APP")" ]]; then racine=$((racine + app)); app=$racine; fi
+    [[ $(df --output=avail -k /root | tail -n1) -ge $racine ]] || fail "Pas assez de place dans /root : il faut $((racine / 1024)) Mo libres."
+    [[ $(df --output=avail -k "$APP" | tail -n1) -ge $app ]] || fail "Pas assez de place dans $APP : il faut $((app / 1024)) Mo libres."
+}
+
 # ---------------------------------------------------------------- tout remettre
-# remettre <dossier> <oui|non : remettre aussi la base>
-remettre() {
-    local d=$1 avec_base=$2 commit branche b
-    commit=$(cat "$d/commit")
+# Ces fonctions sont appelées dans un « if » : bash n'y arrête rien tout seul, chaque étape
+# qui compte dit donc elle-même qu'elle a raté.
+remettre_code() {   # remettre_code <dossier>
+    local d=$1 commit branche
+    commit=$(cat "$d/commit") || return 1
     branche=$(cat "$d/branche")
-    systemctl stop "$SERVICE" || true
+    rm -f "$APP/.git/index.lock"                        # laissé par un git coupé en route
     if [[ -n $branche ]]; then depot checkout --quiet --force -B "$branche" "$commit"; else depot checkout --quiet --force --detach "$commit"; fi
-    [[ ! -s $d/modifications.diff ]] || depot apply --whitespace=nowarn "$d/modifications.diff" \
-        || echo "  Tes retouches du code sont dans $d/modifications.diff (à remettre à la main)." >&2
-    [[ ! -f $d/hors-git.tar ]] || tar -xf "$d/hors-git.tar" -C "$APP"
-    cp -p "$d/env" "$APP/.env"
-    cp -p "$d/fuellog.service" "$UNITE"
-    systemctl daemon-reload || true
-    if [[ $avec_base == oui && -f $d/fuellog.db ]]; then
-        b=$(base)
-        # La base de l'essai raté est gardée à côté, au cas où.
-        [[ ! -f $b ]] || copier_base "$b" "$d/base-apres-echec.db" || cp "$b" "$d/base-apres-echec.db"
-        rm -f "$b-wal" "$b-shm" "$b-journal"
-        cp "$d/fuellog.db" "$b"
-        mkdir -p "$(dirname "$b")/uploads"
-        [[ ! -d $d/uploads ]] || cp -an "$d/uploads/." "$(dirname "$b")/uploads/" 2>/dev/null || true
-        chown -R "$COMPTE:$COMPTE" "$(dirname "$b")"
+    if [[ $(depot rev-parse HEAD) != "$commit" ]] || ! depot diff --quiet "$commit"; then
+        echo "git n'a pas pu revenir : je remets la copie du code."
+        tar -xf "$d/code.tar" -C "$APP" || return 1
+        if [[ -n $branche ]]; then
+            depot update-ref "refs/heads/$branche" "$commit" && depot symbolic-ref HEAD "refs/heads/$branche" || return 1
+        else
+            depot update-ref --no-deref HEAD "$commit" || return 1
+        fi
+        depot reset --quiet || return 1
     fi
-    chown -R "$COMPTE:$COMPTE" "$APP"
-    dependances || echo "  Les dépendances n'ont pas pu être revues ; celles en place servent." >&2
-    systemctl restart "$SERVICE"
+    [[ $(depot rev-parse HEAD) == "$commit" ]] && depot diff --quiet "$commit" || return 1
+    [[ ! -f $d/hors-git.tar ]] || tar -xf "$d/hors-git.tar" -C "$APP" || return 1
+    [[ ! -s $d/modifications.diff ]] || depot apply --whitespace=nowarn "$d/modifications.diff" \
+        || dire "  Tes retouches du code sont dans $d/modifications.diff (à remettre à la main)."
+}
+
+remettre_base() {   # remettre_base <dossier> <nombre de lignes attendu>
+    local d=$1 b vieux s
+    b=$(base)
+    [[ -f $d/fuellog.db ]] || return 1
+    copier_base "$d/fuellog.db" "$b.retour" && [[ $(compter "$b.retour") == "$2" ]] || return 1
+    # La base de l'essai raté est mise de côté, jamais effacée. Renommer ne demande aucune place.
+    vieux=$b.essai-rate-$(date +%Y%m%d-%H%M%S)
+    for s in "" -wal -shm -journal; do [[ ! -e $b$s ]] || mv "$b$s" "$vieux$s" || return 1; done
+    mv "$b.retour" "$b" || return 1
+    if [[ -d $d/uploads ]]; then
+        mkdir -p "$(dirname "$b")/uploads"
+        cp -an "$d/uploads/." "$(dirname "$b")/uploads/"
+    fi
+    [[ $(compter "$b") == "$2" ]]
+}
+
+# remettre <dossier> <oui|non : la base aussi> : 0 seulement si tout est vraiment revenu.
+remettre() {
+    local d=$1 rate=0
+    systemctl stop "$SERVICE"
+    remettre_code "$d" || { rate=1; dire "  Le code d'avant n'est pas revenu."; }
+    remplacer "$d/env" "$APP/.env" || { rate=1; dire "  Le .env d'avant n'est pas revenu."; }
+    remplacer "$d/fuellog.service" "$UNITE" || { rate=1; dire "  L'unité systemd d'avant n'est pas revenue."; }
+    systemctl daemon-reload
+    if [[ $2 == oui ]]; then
+        remettre_base "$d" "$AVANT" || { rate=1; dire "  La base n'a pas été remise ; la bonne copie est $d/fuellog.db"; }
+    fi
+    chown -R "$COMPTE:$COMPTE" "$APP" "$(dirname "$(base)")" || rate=1
+    dependances || dire "  Les dépendances n'ont pas pu être revues ; celles en place servent."
+    systemctl restart "$SERVICE" || rate=1
+    return $rate
+}
+
+marche_comme_avant() {      # la même réponse qu'avant le passage, et pas seulement « ça répond »
+    repond / "$(cat "$1/reponse")" || { dire "  FuelLog ne répond pas comme avant."; return 1; }
 }
 
 fin() {
-    local code=$?
-    trap - EXIT INT TERM HUP
+    local code=$? bien=1 commande
+    set +e
+    trap - EXIT ERR
     [[ $code -ne 0 ]] || exit 0
-    [[ $TOUCHE -eq 1 ]] || { echo "  Rien n'a été changé." >&2; exit "$code"; }
-    echo -e "\033[1;31m[erreur]\033[0m Problème à l'étape « $ETAPE ». Je remets tout comme avant…" >&2
-    if (remettre "$SAUVE" oui) && vivant; then
-        echo "  FuelLog remarche comme avant. Sauvegarde gardée dans $SAUVE." >&2
+    trap '' HUP INT TERM PIPE
+    case $TOUCHE in
+    0)  dire "  Rien n'a été changé."
+        exit "$code" ;;
+    1)  dire "\033[1;31m[erreur]\033[0m Problème à l'étape « $ETAPE ». Je redémarre FuelLog, resté tel quel…"
+        systemctl restart "$SERVICE" || bien=0
+        [[ $bien -eq 0 ]] || marche_comme_avant "$SAUVE" || bien=0 ;;
+    2)  dire "\033[1;31m[erreur]\033[0m Problème à l'étape « $ETAPE ». Je remets tout comme avant…"
+        if [[ $DEMARRE -eq 1 ]]; then remettre "$SAUVE" oui || bien=0; else remettre "$SAUVE" non || bien=0; fi
+        marche_comme_avant "$SAUVE" || bien=0
+        [[ $(compter "$(base)") == "$AVANT" ]] || { bien=0; dire "  La base n'a pas le même nombre de lignes qu'avant."; } ;;
+    3)  dire "\033[1;31m[erreur]\033[0m Le retour n'est pas allé au bout. Je redémarre FuelLog…"
+        systemctl restart "$SERVICE"
+        bien=0 ;;
+    esac
+    if [[ $bien -eq 1 ]]; then
+        dire "  Vérifié : FuelLog marche comme avant, avec toutes ses données. Détails : $JOURNAL"
     else
-        echo "  Le retour n'est pas complet. Tout est dans $SAUVE ; regarde : journalctl -u $SERVICE -n 50" >&2
+        commande="bash $SAUVE/passer-au-panel.sh --revenir $SAUVE"
+        dire "\033[1;31m  FuelLog n'est PAS revenu complètement comme avant.\033[0m Ne supprime rien dans $SAUVE."
+        dire "  À relancer : $commande"
+        dire "  Détails : $JOURNAL et journalctl -u $SERVICE -n 50"
     fi
     exit "$code"
 }
@@ -134,27 +222,34 @@ trap 'exit 130' INT TERM HUP
 
 main() {
 [[ $EUID -eq 0 ]] || fail "Lance ce script en root."
-for outil in git curl python3 systemctl runuser; do command -v $outil >/dev/null || fail "$outil manque : apt-get install -y git curl python3"; done
+for outil in git curl python3 systemctl runuser flock; do command -v $outil >/dev/null || fail "$outil manque : apt-get install -y git curl python3 util-linux"; done
 [[ -d $APP/.git ]] || fail "$APP n'est pas le dépôt git de FuelLog."
 [[ -f $APP/.env ]] || fail "$APP/.env introuvable."
 [[ -x $APP/.venv/bin/pip ]] || fail "$APP/.venv introuvable."
 [[ -f $UNITE ]] || fail "$UNITE introuvable."
 id "$COMPTE" &>/dev/null || fail "Le compte « $COMPTE » n'existe pas."
+exec 9>/run/fuellog-passer-au-panel.lock
+flock -n 9 || fail "Un passage est déjà en cours : suis-le avec tail -f /root/fuellog-avant-panel-*/journal.txt"
 
 # ---------------------------------------------------------------- retour demandé à la main
 if [[ ${1:-} == --revenir ]]; then
     local d=${2:-}
     [[ -f $d/commit && -f $d/env && -f $d/fuellog.service ]] || fail "Donne le dossier de sauvegarde : --revenir /root/fuellog-avant-panel-<date>"
+    [[ -f $d/code.tar && -f $d/reponse ]] || fail "$d est incomplet : je ne touche à rien."
+    SAUVE=$d
+    ETAPE="retour à la version d'avant"
     log "Retour à la version d'avant (tes données d'aujourd'hui restent)…"
-    remettre "$d" non
-    vivant || fail "FuelLog ne répond pas : journalctl -u $SERVICE -n 50"
+    dire "  Si la console se ferme, ça continue. Le résultat sera dans $d/journal.txt"
+    ouvrir_journal "$d/journal.txt"
+    TOUCHE=3
+    remettre "$d" non && marche_comme_avant "$d" || exit 1
     ok "FuelLog est revenu à la version d'avant, avec les données d'aujourd'hui."
-    echo "  La base du jour du passage est gardée : $d/fuellog.db"
+    dire "  La base du jour du passage est gardée : $d/fuellog.db"
     return 0
 fi
 
 # ---------------------------------------------------------------- 1. vérifier
-local email port cle avant apres date b
+local email port cle apres date b
 email=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 [[ $email =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+$ ]] || fail "Donne ton e-mail Authentik : BRANCHE=$BRANCHE bash passer-au-panel.sh ton.email@exemple.fr"
 
@@ -186,6 +281,8 @@ depot fetch --quiet "${peu[@]}" origin "+refs/heads/$BRANCHE:refs/remotes/origin
 depot cat-file -e "origin/$BRANCHE:passerelle.json" 2>/dev/null || fail "La branche $BRANCHE n'est pas encore au modèle du panel."
 chown -R "$COMPTE:$COMPTE" "$APP/.git"      # rien à root dans le dépôt, même si on s'arrête là
 
+place_libre "$b"
+
 # ---------------------------------------------------------------- 2. garder
 ETAPE="sauvegarde"
 date=$(date +%Y%m%d-%H%M%S)
@@ -200,17 +297,24 @@ if [[ -n $(depot ls-files --others --exclude-standard) ]]; then
 fi
 cp -p "$APP/.env" "$SAUVE/env"
 cp -p "$UNITE" "$SAUVE/fuellog.service"
+depot archive --format=tar -o "$SAUVE/code.tar" HEAD    # si git ne pouvait plus revenir tout seul
+[[ ! -f ${BASH_SOURCE[0]} ]] || cp "${BASH_SOURCE[0]}" "$SAUVE/passer-au-panel.sh"
+reponse / > "$SAUVE/reponse"
+[[ $(cat "$SAUVE/reponse") != 000 ]] || fail "FuelLog ne répond pas déjà maintenant : regarde journalctl -u $SERVICE -n 50 avant de continuer."
 
+dire "  Si la console se ferme, le passage continue. Le résultat sera dans $SAUVE/journal.txt"
+ouvrir_journal "$SAUVE/journal.txt"
 TOUCHE=1
 log "J'arrête FuelLog le temps du passage…"
 systemctl stop "$SERVICE"
-copier_base "$b" "$SAUVE/fuellog.db"
+copier_base "$b" "$SAUVE/fuellog.db" || fail "La base n'a pas pu être copiée (plus de place ?)."
 [[ ! -d $(dirname "$b")/uploads ]] || cp -a "$(dirname "$b")/uploads" "$SAUVE/uploads"
-avant=$(compter "$SAUVE/fuellog.db")
-ok "Sauvegarde faite dans $SAUVE ($avant)."
+AVANT=$(compter "$SAUVE/fuellog.db")
+ok "Sauvegarde faite dans $SAUVE ($AVANT)."
 
 # ---------------------------------------------------------------- 3. le code
 ETAPE="nouvelle version"
+TOUCHE=2
 log "Je prends la branche $BRANCHE…"
 depot checkout --quiet --force -B "$BRANCHE" "origin/$BRANCHE"
 cp "$APP/deploy/passer-au-panel.sh" "$SAUVE/passer-au-panel.sh"
@@ -244,6 +348,7 @@ chmod 640 "$APP/.env"
 # ---------------------------------------------------------------- 5. redémarrer, vérifier
 ETAPE="redémarrage"
 log "Je redémarre FuelLog…"
+DEMARRE=1
 systemctl restart "$SERVICE"
 repond /sante 200 || fail "Le site ne répond pas sur /sante."
 [[ $(curl -s --max-time 5 "http://127.0.0.1:$PORT/sante") == ok* ]] || fail "/sante ne dit pas ok."
@@ -251,13 +356,13 @@ ETAPE="vérification de la protection"
 repond / 401 || fail "Le site s'ouvre sans passer par la Passerelle."
 ETAPE="vérification des données"
 apres=$(compter "$b")
-[[ $apres == "$avant" ]] || fail "Le compte n'y est pas : avant $avant, après $apres."
+[[ $apres == "$AVANT" ]] || fail "Le compte n'y est pas : avant $AVANT, après $apres."
 
 ok "FuelLog est prêt pour le panel (branche $BRANCHE). Données : $apres."
-echo
-echo "La suite, dans le hub : Sites → FuelLog, puis ouvrir $URL_SITE."
-echo "Pour revenir à la version d'avant, à la main :"
-echo "  bash $SAUVE/passer-au-panel.sh --revenir $SAUVE"
+dire ""
+dire "La suite, dans le hub : Sites → FuelLog, puis ouvrir $URL_SITE."
+dire "Pour revenir à la version d'avant, à la main :"
+dire "  bash $SAUVE/passer-au-panel.sh --revenir $SAUVE"
 }
 
 main "$@"

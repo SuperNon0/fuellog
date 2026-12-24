@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.9.1",
+    "date": "2026-12-24",
+    "titre": "Installation plus sûre",
+    "points": [
+      "Le passage au panel vérifie la place libre et contrôle la copie de la base avant de changer quoi que ce soit.",
+      "Si la console se ferme pendant l'installation, le passage continue et garde son journal.",
+      "En cas d'échec, FuelLog dit qu'il est revenu comme avant seulement après l'avoir vérifié."
+    ]
+  },
+  {
     "version": "0.9.0",
     "date": "2026-12-24",
     "titre": "FuelLog rejoint la Passerelle",
