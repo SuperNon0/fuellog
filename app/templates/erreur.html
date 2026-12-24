@@ -1,19 +1,16 @@
-{% from "_logo.html" import logo -%}
+{% from "_macros.html" import ic -%}
 <!doctype html>
-<html lang="fr" data-accent-defaut="lavande">
+<html lang="fr">
 <head>
 {% include "_head.html" %}
   <title>{{ titre }} · FuelLog</title>
 </head>
-<body class="login-page">
-{% include "icones.svg" %}
-<div class="login-card">
-  <div class="login-logo">{{ logo() }}<span class="wm">Fuel<b>Log</b></span></div>
-  <div class="access-icon {{ 'warn' if code == 401 else 'err' }}"><svg class="i" aria-hidden="true"><use href="#i-{{ 'lock' if code in (401, 403) else 'alert' }}"/></svg></div>
-  <h1 class="h-acces">{{ titre }}</h1>
-  <p class="access-text">{{ texte }}</p>
-  {% if code == 404 %}<a class="btn pri w" href="/">Retour à l'accueil</a>{% endif %}
-  <p class="access-note">Erreur {{ code }}</p>
-</div>
+<body>
+<main class="cm-attente"><div class="carte">
+  {{ ic("lock" if code in (401, 403) else "alert", "s22 acc") }}
+  <h1>{{ titre }}</h1>
+  <p>{{ texte }}</p>
+  {% if code == 404 %}<a class="btn pri" href="/">Retour à l'accueil</a>{% endif %}
+</div></main>
 </body>
 </html>

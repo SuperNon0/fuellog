@@ -16,7 +16,7 @@ function initEstimation() {
   sel.innerHTML = vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('');
   if (!estimationBranchee) {
     estimationBranchee = true;
-    sel.addEventListener('change', (e) => switchVehicle(e.target.value).then(() => { renderVehiculeSelect(); }));
+    sel.addEventListener('change', (e) => switchVehicle(e.target.value));
     $id('estim-km').addEventListener('input', calculerEstimation);
   }
   const { consoMoy, prixMoy } = estimAverages();

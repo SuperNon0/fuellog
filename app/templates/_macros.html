@@ -1,0 +1,9 @@
+{#- Icône : celles de FuelLog sont dans la page (_icones.html), les autres viennent du hub. -#}
+{%- set propres = ["fuel", "car", "calc", "target", "pin", "map", "file", "euro"] -%}
+{%- macro ic(nom, classe="") -%}
+<svg class="i{{ ' ' ~ classe if classe }}" aria-hidden="true"><use href="{{ '' if nom in propres else '/commun/v1/icones.svg' }}#i-{{ nom }}"/></svg>
+{%- endmacro -%}
+{#- Bulle « ? » : toute explication va là, jamais en texte sous un élément. -#}
+{%- macro q(titre, texte) -%}
+<button type="button" class="q" data-t="{{ titre }}" data-d="{{ texte }}" aria-label="Aide">?</button>
+{%- endmacro -%}

@@ -42,3 +42,6 @@ __pycache__/
 *.pyc
 # Base SQLite + uploads runtime
 data/
+
+# Prise de contrôle de gunicorn (créée dans le dossier du compte fuellog)
+.gunicorn/

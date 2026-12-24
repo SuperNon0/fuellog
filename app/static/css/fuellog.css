@@ -1,29 +1,9 @@
 /* =========================================================================
-   fuellog.css : ce qui est propre à FuelLog, par-dessus encre.css (1.3).
-   Toutes les couleurs passent par les jetons de :root (encre.css).
-   Aucun effet verre : ni flou, ni barre transparente.
+   fuellog.css : ce qui est propre à FuelLog, par-dessus le style commun du hub
+   (/commun/v1/commun.css). Règles : seulement des classes à nous (fl-…), jamais
+   une règle sur une classe commune seule ni un jeton redéfini ; toutes les
+   couleurs passent par les jetons du hub ; aucun flou.
    ========================================================================= */
-
-[hidden] { display: none !important; }
-
-/* ------------------------------------------------------------ menu, barres */
-.fl-side-plein { margin: 4px 0 10px; }
-.side-it .fl-n-attente { color: var(--prog); font-weight: 600; }
-.tab .ti { position: relative; }
-.fl-pastille {
-  position: absolute; top: -3px; right: 4px; min-width: 17px; height: 17px; padding: 0 4px;
-  border-radius: 99px; background: var(--prog); color: var(--prog-ink);
-  font: 600 10px/17px var(--f-mono); font-style: normal; text-align: center;
-}
-.fl-logo { color: var(--accent); }
-.fl-logo .fl-logo-fond { fill: var(--acc-dim); }
-.fl-logo .fl-logo-goutte { opacity: .6; }
-.fl-h3 { font-family: var(--f-title); font-weight: 400; font-size: calc(18px * var(--t-scale)); margin: 6px 0 12px; color: var(--text); }
-.fl-appli { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
-.fl-appli p { margin: 0; font-size: 14px; }
-.fl-appli-ic { display: grid; justify-items: center; gap: 6px; flex: none; }
-.fl-appli-ic span { font-size: 12px; color: var(--soft); }
-.fl-logo.fl-logo-grand { width: 64px; height: 64px; filter: drop-shadow(0 1px 0 var(--line2)); }
 
 /* ------------------------------------------------------------ véhicule affiché */
 .fl-veh { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -31,12 +11,12 @@
 .fl-veh-choix .select { flex: 1; min-width: 0; }
 .fl-veh-total { display: grid; justify-items: end; margin-left: auto; line-height: 1.15; }
 .fl-veh-total b { font-family: var(--f-title); font-weight: 400; font-size: calc(22px * var(--t-scale)); color: var(--text); }
-.fl-veh-total span { font-size: 12px; color: var(--muted); }
+.fl-veh-total span { font-size: calc(12px * var(--tt)); color: var(--muted); }
 
 /* ------------------------------------------------------------ étiquettes */
 .fl-tag {
-  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px;
-  font: 500 11px/1 var(--f-mono); vertical-align: middle; white-space: nowrap;
+  display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 6px;
+  font: 500 calc(11px * var(--tt))/1 var(--f-mono); vertical-align: middle; white-space: nowrap;
   color: var(--soft); background: var(--pop); border: 1px solid var(--line);
 }
 .fl-tag.t-SP95, .fl-tag.t-E10 { color: var(--ok); background: var(--ok-dim); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
@@ -58,14 +38,14 @@
 .fl-attente-h { display: flex; align-items: flex-start; gap: 12px; }
 .fl-attente-t { display: grid; gap: 3px; min-width: 0; }
 .fl-attente-t b { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.fl-attente-t small { color: var(--soft); font-size: 12.5px; }
+.fl-attente-t small { color: var(--soft); font-size: calc(12.5px * var(--tt)); }
 .fl-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--prog); margin-top: 6px; flex: none; animation: fl-pulse 1.8s ease-in-out infinite; }
 @keyframes fl-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--prog-dim); } 50% { box-shadow: 0 0 0 7px transparent; } }
 @media (prefers-reduced-motion: reduce) { .fl-pulse { animation: none; } }
 .fl-attente-d { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 640px) { .fl-attente-d { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .fl-attente-d > div, .fl-grille > div { display: grid; gap: 2px; min-width: 0; }
-.fl-attente-d b, .fl-grille b { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-attente-d b, .fl-grille b { font-weight: 500; font-size: calc(14px * var(--tt)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ------------------------------------------------------------ historique */
 .fl-plein > summary { list-style: none; cursor: pointer; }
@@ -75,7 +55,7 @@
 .fl-plein > summary:hover { background: color-mix(in srgb, var(--pop) 70%, transparent); }
 .fl-plein[open] > summary { background: var(--pop); }
 .fl-plein-t { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; }
-.fl-plein .v { color: var(--text); font-family: var(--f-mono); font-size: 13.5px; }
+.fl-plein .v { color: var(--text); font-family: var(--f-mono); font-size: calc(13.5px * var(--tt)); }
 .fl-chev { transition: transform .2s var(--ease); flex: none; }
 .fl-plein[open] .fl-chev { transform: rotate(180deg); }
 .fl-detail { padding: 12px 14px 14px; border-top: 1px solid var(--line); background: var(--surface); display: grid; gap: 12px; }
@@ -87,14 +67,15 @@
 .fl-periode { width: auto; min-width: 170px; }
 .fl-graphes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 18px; }
 @media (min-width: 900px) { .fl-graphes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1900px) { .fl-graphes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .fl-graphe { display: grid; gap: 10px; margin-top: 12px; }
 .fl-graphes .fl-graphe { margin-top: 0; }
 .fl-graphe canvas { width: 100% !important; max-height: 260px; }
-.tuiles + .sec-h { margin-top: 18px; }
+.fl-tuiles + .sec-h { margin-top: 18px; }
 
 /* ------------------------------------------------------------ précision */
 .fl-prec-carte { padding: 16px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
-.fl-prec-carte p { flex: 1 1 220px; margin: 0; font-size: 14px; }
+.fl-prec-carte p { flex: 1 1 220px; margin: 0; font-size: calc(14px * var(--tt)); }
 .fl-jauge { position: relative; width: 96px; height: 96px; flex: none; }
 .fl-jauge svg { transform: rotate(-90deg); }
 .fl-jauge circle { fill: none; stroke-width: 8; }
@@ -104,8 +85,8 @@
 .fl-jauge-val.moyen { stroke: var(--warn); }
 .fl-jauge-val.bas { stroke: var(--danger); }
 .fl-jauge-t { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
-.fl-jauge-t b { font-family: var(--f-title); font-weight: 400; font-size: 22px; line-height: 1; }
-.fl-jauge-t span { font-size: 10.5px; color: var(--muted); }
+.fl-jauge-t b { font-family: var(--f-title); font-weight: 400; font-size: calc(22px * var(--tt)); line-height: 1; }
+.fl-jauge-t span { font-size: calc(10.5px * var(--tt)); color: var(--muted); }
 #prec-table .li .tx small { white-space: normal; }
 
 /* ------------------------------------------------------------ stations */
@@ -119,18 +100,19 @@
 .fl-poignee { display: grid; place-items: center; height: 22px; color: var(--muted); cursor: ns-resize; touch-action: none; user-select: none; }
 .fl-poignee:hover, .fl-poignee.on { color: var(--accent); }
 .fl-stations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 12px; }
-@media (min-width: 900px) { .fl-stations { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 900px) { .fl-stations { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); } }
 .fl-station { padding: 12px 14px; display: grid; gap: 10px; align-content: start; }
 .fl-station.fav { border-color: var(--acc-line); }
 .fl-station-h { display: flex; gap: 12px; align-items: flex-start; }
 .fl-station-h .tx { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.fl-station-h .tx b { font-weight: 600; font-size: 14.5px; }
-.fl-station-h .tx > span { font-size: 12px; color: var(--muted); }
+.fl-station-h .tx b { font-weight: 600; font-size: calc(14.5px * var(--tt)); }
+.fl-station-h .tx > span { font-size: calc(12px * var(--tt)); color: var(--muted); }
 .fl-station-prix { display: grid; justify-items: end; line-height: 1.1; }
-.fl-station-prix b { font-family: var(--f-mono); font-weight: 500; font-size: 20px; color: var(--accent); }
-.fl-station-prix span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.fl-station-prix b { font-family: var(--f-mono); font-weight: 500; font-size: calc(20px * var(--tt)); color: var(--accent); }
+.fl-station-prix span { font-size: calc(11px * var(--tt)); color: var(--muted); white-space: nowrap; }
 .fl-station-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-.fl-station-act { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.fl-station-act { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 6px; }
+.fl-station-act .btn { white-space: nowrap; }
 .fl-station-act .btn { padding: 0 6px; min-width: 0; }
 .fl-etoile.on { color: var(--accent); }
 .fl-station-h .fl-etoile { margin: -4px -6px 0 0; }
@@ -145,23 +127,23 @@
 .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--pop); color: var(--text); border: 1px solid var(--line2); box-shadow: var(--shadow); }
 .leaflet-popup-content { margin: 12px; }
 .leaflet-container a.leaflet-popup-close-button { color: var(--muted); }
-.fl-pop { display: grid; gap: 6px; min-width: 190px; font-size: 13px; }
-.fl-pop > span { color: var(--muted); font-size: 12px; }
+.fl-pop { display: grid; gap: 6px; min-width: 190px; font-size: calc(13px * var(--tt)); }
+.fl-pop > span { color: var(--muted); font-size: calc(12px * var(--tt)); }
 .fl-pop .ligne { gap: 6px; flex-wrap: wrap; }
 
 /* ------------------------------------------------------------ entretien */
 .fl-entretiens { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-@media (min-width: 900px) { .fl-entretiens { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 900px) { .fl-entretiens { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); } }
 .fl-ent { padding: 14px; display: grid; gap: 10px; align-content: start; }
 .fl-ent-h { display: flex; gap: 12px; align-items: flex-start; }
 .fl-ent-h .tx { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .fl-ent-h .tx b { font-weight: 600; }
-.fl-ent-h .tx > span { font-size: 12.5px; color: var(--muted); }
+.fl-ent-h .tx > span { font-size: calc(12.5px * var(--tt)); color: var(--muted); }
 .fl-ent-cout { font-family: var(--f-mono); color: var(--accent); font-weight: 500; }
-.fl-ent-com { margin: 0; font-size: 13.5px; color: var(--soft); white-space: pre-line; }
+.fl-ent-com { margin: 0; font-size: calc(13.5px * var(--tt)); color: var(--soft); white-space: pre-line; }
 .fl-fics { display: flex; flex-wrap: wrap; gap: 8px; }
 .fl-fic { position: relative; width: 64px; height: 64px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--pop); overflow: hidden; }
-.fl-fic a { display: grid; place-items: center; place-content: center; width: 100%; height: 100%; color: var(--soft); font: 500 10px var(--f-mono); gap: 2px; text-decoration: none; }
+.fl-fic a { display: grid; place-items: center; place-content: center; width: 100%; height: 100%; color: var(--soft); font: 500 calc(10px * var(--tt)) var(--f-mono); gap: 2px; text-decoration: none; }
 .fl-fic img { width: 100%; height: 100%; object-fit: cover; }
 .fl-fic-x { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--bg); color: var(--danger); border: 1px solid var(--line2); }
 
@@ -180,14 +162,16 @@
 .fl-km-notice b { font-family: var(--f-mono); }
 .fl-prix { padding: 12px; display: grid; gap: 8px; border-color: var(--acc-line); }
 .fl-prix-h { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
-.fl-prix-h b { font-family: var(--f-mono); font-size: 19px; color: var(--accent); font-weight: 500; }
+.fl-prix-h b { font-family: var(--f-mono); font-size: calc(19px * var(--tt)); color: var(--accent); font-weight: 500; }
 .fl-prix p { margin: 0; display: flex; gap: 6px; align-items: center; }
 .fl-coche { display: flex; align-items: center; gap: 12px; padding: 4px 0; cursor: pointer; }
-.fl-coche span { display: grid; gap: 1px; font-size: 14px; }
-.fl-coche small { font-size: 12px; color: var(--muted); }
+.fl-coche span { display: grid; gap: 1px; font-size: calc(14px * var(--tt)); }
+.fl-coche small { font-size: calc(12px * var(--tt)); color: var(--muted); }
 .fl-fichier { padding: 8px; height: auto; }
 
-/* ------------------------------------------------------------ réglages */
+/* ------------------------------------------------------------ paramètres (sections de FuelLog) */
+.fl-sous { margin-top: 14px; }
+.fl-exp-veh { max-width: 420px; margin-bottom: 14px; }
 .fl-chips-l { margin-top: 4px; }
 .fl-chips-l .chip.fl-type { padding-right: 4px; gap: 4px; }
 .fl-chips-l .chip.fl-type button { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: inherit; opacity: .8; }
@@ -195,7 +179,6 @@
 .fl-seg-carbu { flex-wrap: wrap; }
 #param-vehicules .li .tx { display: block; }
 #param-vehicules .li .fl-tag { margin-left: 4px; }
-#maj-log { margin-top: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; }
 
 @media (max-width: 420px) {
   .fl-deux { grid-template-columns: minmax(0, 1fr); }

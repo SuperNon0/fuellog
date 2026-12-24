@@ -1,4 +1,5 @@
 /* FuelLog : appels à l'API et petits outils partagés (feuilles, messages, couleurs). */
+const CONTEXTE = JSON.parse(document.getElementById('fl-contexte').textContent);
 const API_PLEINS = '/api/pleins';
 const API_FAVORIS = '/api/favoris';
 const API_STATIONS = '/api/stations';
@@ -20,7 +21,7 @@ async function apiCall(method, url, body) {
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok && data && data.error) return data;
-  if (!res.ok) throw new ErreurApi('Le serveur a répondu ' + res.status + '.');
+  if (!res.ok) throw new ErreurApi((data && data.erreur) || 'Le serveur a répondu ' + res.status + '.');
   return data;
 }
 
@@ -79,7 +80,12 @@ async function importBackup(backupObj) { return apiCall('POST', '/api/donnees/im
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-function ic(nom, classe) { return `<svg class="i${classe ? ' ' + classe : ''}" aria-hidden="true"><use href="#i-${nom}"/></svg>`; }
+/* Icône : celles de FuelLog sont dans la page (_icones.html), les autres viennent du hub (Encre.ic). */
+const ICONES_FUELLOG = ['fuel', 'car', 'calc', 'target', 'pin', 'map', 'file', 'euro'];
+function ic(nom, classe = '') {
+  if (!ICONES_FUELLOG.includes(nom)) return Encre.ic(nom, classe);
+  return `<svg class="i${classe ? ' ' + classe : ''}" aria-hidden="true"><use href="#i-${nom}"/></svg>`;
+}
 
 /* Messages (Encre) : remplace l'ancien toast maison. */
 function toast(msg, err = false) {

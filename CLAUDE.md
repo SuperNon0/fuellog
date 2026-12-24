@@ -1,53 +1,68 @@
 # CLAUDE.md : FuelLog
 
 FuelLog suit les pleins de carburant, la consommation, les stations et le carnet
-d'entretien. Flask + SQLite, servi par gunicorn dans un LXC Proxmox, publié sur
-https://fuellog.super-nono.cc derrière la passerelle Authentik de Noë.
-Tous les textes de l'interface et les réponses sont en **français simple**.
+d'entretien. Flask + SQLite, servi par gunicorn (port 8000) dans un LXC Proxmox, publié sur
+https://fuellog.super-nono.cc derrière la passerelle Authentik de Noë. C'est un site du
+**panel de la Passerelle** : la connexion, la barre, les Paramètres, le logo et les mises à
+jour viennent du hub. Tous les textes de l'interface et les réponses sont en **français simple**.
 
 ## Repères
 
-- `panel/` : la fondation (création de l'app, base, comptes, pages publiques).
-  - `panel/comptes.py` : compte local par e-mail, créé à la première visite ;
-    décorateurs `@compte_requis` (pages et API) et `@admin_requis`.
-  - `panel/publiques.py` : `/sante`, `/manifest.webmanifest`, `/icones/*`,
-    `/apple-touch-icon.png` (sans connexion).
+- `passerelle_kit.py` et `passerelle_auth.py` (racine) : le kit, copié tel quel depuis le hub.
+  **Ne jamais les modifier** : l'agent les remplace à chaque mise à jour.
+- `panel/` : la fondation (création de l'app, base, comptes).
+  - `panel/passerelle.py` : ce que FuelLog déclare au kit (6 menus, 4 sections de
+    Paramètres, Mes données, outils Claude). `le_kit()` rend le kit.
+  - `panel/comptes.py` : compte local par e-mail, créé à la première visite, lu par
+    `kit.utilisateur()` ; décorateur `@compte_requis` (pages et API).
   - `panel/db.py` : `sauvegarder()` copie la base dans `data/sauvegardes/`.
-    Une sauvegarde est faite toute seule avant toute migration.
-- `app/` : le métier (routes `/api/*`, gabarit unique `fuellog.html`, JS par page).
-- `design-encre/` : le design Encre 1.3, copié tel quel depuis le hub.
-- `passerelle_auth.py` : copié tel quel depuis le kit de la passerelle.
-- Commandes : `python manage.py sauvegarder`, `python manage.py comptes`.
+    Une sauvegarde est faite toute seule avant toute migration et avant tout import.
+- `app/` : le métier.
+  - `metier.py` : base et calculs, partagés entre les écrans et Claude.
+  - `routes.py` (`/`, `/parametres`, `/api/*`), `donnees.py` (export, import),
+    `outils.py` (outils Claude : lire et ajouter, **jamais supprimer**, décidé avec Noë).
+  - `templates/fuellog.html` : tous les écrans, un par ancre. `static/js/` : `api.js` et
+    `vehicules.js` servent aux deux pages, `settings.js` seulement à `/parametres`.
+- `nouveautes.json` : la version. Chaque envoi la monte (+0.0.1 pour une correction) ;
+  1.0.0 quand Noë valide. `docs/IDEES.md` : les idées pour plus tard.
+- Commandes : `python manage.py sauvegarder`, `python manage.py comptes`,
+  `python -m pytest tests -q`.
 - Les données sont rangées par `compte_id`. Le compte n° 1 garde les données
-  d'avant la passerelle : il revient à `FUELLOG_COMPTE_PRINCIPAL` (e-mail) ou, à
+  d'avant la passerelle : il revient toujours à `FUELLOG_COMPTE_PRINCIPAL` (e-mail) ou, à
   défaut, au premier administrateur qui ouvre le site.
 - Toute requête qui modifie (`POST`, `PUT`, `PATCH`, `DELETE` sur `/api/*`) doit
-  porter l'en-tête `X-FuelLog: 1` (déjà fait par `apiCall` dans `api.js`).
-- Aucun chemin machine, aucun MCP, aucune notification, aucun service worker
-  aujourd'hui. Seul chemin public à déclarer dans le hub : `/sante`.
+  porter l'en-tête `X-FuelLog: 1` (déjà fait par `apiCall` dans `api.js`). Seules les
+  adresses du kit y échappent (`/api/commun/`, `/api/mcp`) : il les contrôle lui-même.
+- Garder `Referrer-Policy: strict-origin-when-cross-origin`, sinon la carte reste vide.
+  Pas de `X-Frame-Options` : la passerelle le règle.
+- Le nom d'un fichier reçu ne sert jamais de chemin (`uploads/` : noms tirés par FuelLog).
+- Aucune notification aujourd'hui.
 - Ne jamais supprimer ni réécrire de données sans l'accord de Noë ; sauvegarder
-  la base avant toute migration.
+  la base avant toute migration. Une table ou une colonne qui ne sert plus reste là.
 
-## Design
+## Barre, Paramètres et style : ceux du hub
 
-1. Le design est **Encre 1.3**, copié sans modification dans `design-encre/`
-   (`encre.css`, `encre.js`, `polices.css`, `icones.svg`, polices). Pour le mettre
-   à jour, recopier le dossier du hub, ne jamais l'éditer ici. Ce qui est propre
-   à FuelLog va dans `app/static/css/fuellog.css`.
-2. **Aucun effet verre** : ni `backdrop-filter`, ni flou, ni barre transparente.
-3. `<head>` dans cet ordre (voir `app/templates/_head.html`, repris du hub) :
-   script d'apparence (localStorage « encre-apparence », pose toujours
-   `data-theme`), `polices.css`, `encre.css`, feuille du site, `encre.js` en
-   `defer`. `<html data-accent-defaut="lavande">` : lavande par défaut, pas de
-   thème vert. Menu latéral sur ordinateur, barre d'onglets flottante (`.tabbar`)
-   sur téléphone, feuille « Plus », recherche rapide (Ctrl K).
-4. Toutes les couleurs passent par les jetons de `:root` d'`encre.css` (graphiques
-   et carte : `jeton('--accent')` dans `api.js`). Jamais d'`alert()`,
-   `confirm()` ni `prompt()` : `Encre.confirmer`, `Encre.demander`, `Encre.toast`.
-5. Chaque lien CSS/JS porte `?v=<empreinte>`, calculée au démarrage à partir du
-   contenu des fichiers (`panel/__init__.py`). Cache long seulement avec la bonne
-   empreinte, sinon `Cache-Control: no-cache`.
-6. Vérifier chaque écran sur téléphone (390 px) et sur ordinateur, en clair et en sombre.
+1. Chaque page charge `/commun/v1/commun.css` et `/commun/v1/commun.js` (`_head.html`), puis
+   `fuellog.css` et les scripts de FuelLog. Plus de `design-encre/`, plus de copie du style.
+2. **La barre est dessinée par le hub** à partir de `kit.menu(...)`. Ne jamais en remettre une
+   dans la page. Le nombre de pleins en attente : `montrerPastille()` dans `app.js`.
+   Pas de `data-page` sur `<body>` de la page principale : c'est l'ancre qui dit l'écran.
+3. **« Nouveau plein » est le geste principal** : à un appui sur chaque écran (`.fl-veh`).
+4. `/parametres` est la page commune. Un réglage de FuelLog est une section
+   `libre=True, admin=False`, dessinée par `Commun.section(id, …)` dans `settings.js`.
+   Ils sont propres à chaque compte : jamais en `Reglage`, qui vaut pour tout le site.
+5. `fuellog.css` : seulement des classes `fl-…`, aucun élément commun ni jeton redéfini.
+   Toutes les couleurs passent par les jetons (`jeton('--accent')` dans `api.js` pour les
+   graphiques et la carte). Aucun vert, aucun flou, aucun effet verre.
+6. Les pages prennent toute la largeur (Noë a un écran de 2560 px).
+7. **Toute explication va dans une bulle « ? »** (`q(...)` dans `_macros.html`), jamais en
+   texte sous un élément.
+8. Jamais d'`alert()`, `confirm()` ni `prompt()` : `Encre.confirmer`, `Encre.demander`,
+   `Encre.toast`.
+9. Les icônes propres à FuelLog sont dans `_icones.html` (et la liste `ICONES_FUELLOG` de
+   `api.js`) ; les autres viennent de `/commun/v1/icones.svg`.
+10. Chaque lien vers un fichier de FuelLog porte `?v=<empreinte>` (`panel/__init__.py`).
+11. Vérifier chaque écran sur téléphone (390 px) et sur ordinateur, en clair et en sombre.
 
 ## Connexion : passerelle Authentik (super-nono.cc)
 
@@ -55,49 +70,32 @@ Ce site est publié derrière la passerelle de Noë (Authentik). Règles à resp
 
 - **Pas de page de connexion, pas de mot de passe, pas de Cloudflare Access** dans
   l'app. Authentik connecte les personnes avant qu'elles n'arrivent ici.
-- L'identité se lit **uniquement** avec `passerelle_auth.py` / `passerelle-auth.ts`
-  (copié tel quel dans le projet, ne pas le réécrire) : `utilisateur()` /
-  `lireUtilisateur()`. Ne jamais lire `X-Authentik-*` directement : ils ne valent
+- L'identité se lit **uniquement** par le kit : `kit.utilisateur()`, `kit.est_admin()`
+  (ici, `compte_courant()` dans `panel/comptes.py`). Ne jamais lire `X-Authentik-*` directement : ils ne valent
   que si `X-Passerelle-Cle` correspond à `PASSERELLE_CLE`.
 - Une personne est identifiée par son **e-mail** (`X-Authentik-Email`), en minuscules.
   Admin = groupe « authentik Admins » (`u.admin`).
-- Pages : `@connexion_requise` ou `@admin_requis`. API appelées aussi par des
-  machines : `@personne_ou_machine`. Appels de machines seulement : `@machine_requise`.
+- Pages et API de FuelLog : `@compte_requis`.
 - Tout ce qui est appelé par une machine (autre site sur l'IP locale, Home
   Assistant, webhook) arrive **sans** Authentik : vérifier un jeton
   (`SERVICE_JETONS`, `Authorization: Bearer`) ou une signature HMAC
   (`signature_valide`). Jamais de chemin public qui modifie des données sans vérification.
-- **MCP (connecteur Claude)** : le site est son propre guichet OAuth (modèle
-  RecipeLog), voir `passerelle/docs/mcp-oauth.md`. Rien à créer dans Authentik.
-  - Flask : `brancher_mcp(app, nom="…")` puis `@mcp_requis` sur `/api/mcp`.
-    TypeScript : `guichetMcp(req, "…")` en tête du routeur, `accesMcp(req)` dans `/api/mcp`.
-    Ne pas réécrire l'OAuth, ne pas inventer de clé dans l'URL ni d'en-tête.
-  - Serveur MCP sur `/api/mcp` uniquement. Chemins publics dans le hub :
-    `/api/mcp$`, `/api/mcp/oauth/inscription`, `/api/mcp/oauth/jeton`,
-    `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`.
-    `/api/mcp/oauth/autoriser` et `/deconnecter` restent derrière Authentik.
-  - `.env` : `PASSERELLE_URL_SITE=https://<site>.super-nono.cc`,
-    `PASSERELLE_MCP_SECRET` (facultatif : vide = clé tirée de `PASSERELLE_CLE` et de l'adresse du site ; ne le demande pas à Noë), `PASSERELLE_MCP_POUR`
-    (`admins` par défaut, `tous` ou un groupe), `PASSERELLE_MCP_FICHIER` (dossier sauvegardé).
-  - Bouton « Déconnecter Claude » dans l'admin : `POST /api/mcp/oauth/deconnecter`.
-  - Dans Claude : adresse `https://<site>.super-nono.cc/api/mcp`, Client ID et secret vides.
-- **Comptes** : un compte local par e-mail, créé à la première visite (modèle :
-  `exemple_comptes.py` du kit). Rôles et suspension dans le site ; qui peut
+- **Claude (MCP)** : entièrement fait par le kit, sur `/api/mcp`, avec son guichet OAuth. Un
+  outil se déclare avec `@kit.outil` dans `app/outils.py`. Ne pas réécrire l'OAuth, ne pas
+  inventer de clé dans l'URL ni d'en-tête. Adresse : `https://fuellog.super-nono.cc/api/mcp`,
+  Client ID et secret vides. « Déconnecter Claude » est dans Paramètres → Claude.
+- **Comptes** : un compte local par e-mail, créé à la première visite. Rôles et suspension dans le site ; qui peut
   **entrer** se règle dans le hub (« Réservé à certains groupes »), pas dans l'app.
 - **Pages ouvertes à tous** (ex. salon de jeu par QR code, WebSocket) : chemins
   publics déclarés dans le hub, aucune lecture d'identité Authentik dessus,
   actions limitées, jamais d'action d'admin.
-- **Appli sur l'écran d'accueil** : `/manifest.webmanifest`, icônes dans `/icones/`,
-  `/apple-touch-icon.png` à la racine, entrée « Ajouter à l'écran d'accueil » dans
-  Réglages. Le hub laisse toujours passer ces chemins sans connexion (le téléphone
-  les lit sans cookie) : ne les déplace pas, sinon le raccourci prend l'icône de la
-  page de connexion.
-- Lien « Se déconnecter » : `/outpost.goauthentik.io/sign_out`.
-  Lien « Mon compte » : `https://auth.super-nono.cc/if/user/`.
+- **Adresses sans connexion** (`/sante`, `/statut`, manifeste, icônes) : données par le kit.
+  Les images de `app/static/icones/` sont le secours : le vrai logo vient du hub.
 - Tout nouveau chemin public doit être ajouté dans le hub (Sites → le site →
   Chemins ouverts sans connexion) et signalé à Noë.
 - Notifications : via BotPanel (`POST {BOTPANEL_URL}/api/notify`, adresse locale), jamais Discord en direct.
 - Dev local : `PASSERELLE_CLE` vide + `PASSERELLE_DEV_EMAIL=...` (+ `PASSERELLE_DEV_ADMIN=1`).
 - Variables `.env` : `PASSERELLE_CLE`, `SERVICE_JETONS` (format `nom:jeton,nom2:jeton2`, jetons d'au moins 24 caractères).
 
-Guides complets : `passerelle/docs/brancher-un-projet.md` et `passerelle/docs/mcp-oauth.md` du dépôt SuperNon0/site.
+Guides complets, dépôt SuperNon0/site : `passerelle/kits/python/LISEZMOI.md`,
+`passerelle/docs/barre-commune.md`, `passerelle/charte/CHARTE.md`.

@@ -1,6 +1,5 @@
 let data = [];
 let openId = null, editId = null;
-const CONTEXTE = JSON.parse(document.getElementById('fl-contexte').textContent);
 
 // ---- UTILITAIRES ----
 function fd(d) { const [y, m, j] = d.split('-'); return `${j}/${m}/${y}`; }
@@ -29,25 +28,44 @@ function moisSpan(arr) { if (!arr || !arr.length) return 0; const ds = arr.map(p
 const nf = (n, d = 0) => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const euros = (n) => nf(n, 2) + ' €';
 
-// ---- NAVIGATION (#page ou #reglages/panneau) ----
-const PAGES = ['historique', 'stats', 'stations', 'entretien', 'estimation', 'precision', 'reglages'];
+// ---- NAVIGATION (une ancre par écran ; le hub dessine la barre et allume le menu) ----
+const PAGES = ['historique', 'stats', 'stations', 'entretien', 'estimation', 'precision'];
+// Anciennes adresses #reglages/… : la section d'aujourd'hui dans Paramètres.
+const ANCIENS_REGLAGES = { installer: 'ecran-accueil' };
 function pageCourante() { const p = decodeURIComponent(location.hash.slice(1)).split('/')[0]; return PAGES.includes(p) ? p : 'historique'; }
+/* Une adresse sans écran connu montre l'historique ; une ancienne adresse de réglages va vers Paramètres. */
+function corrigerAdresse() {
+  const [page, sous = ''] = decodeURIComponent(location.hash.slice(1)).split('/');
+  if (page === 'reglages') { location.replace('/parametres' + (sous ? '#' + (ANCIENS_REGLAGES[sous] || sous) : '')); return; }
+  if (!PAGES.includes(page)) { history.replaceState(history.state, '', '#historique'); Encre.nav.marquer(); }
+}
 function montrerPage() {
   const page = pageCourante();
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.dataset.page === page));
-  $id('fl-veh').hidden = page === 'reglages';
-  Encre.nav.marquer(page);
   if (page === 'stats') renderStats();
   if (page === 'estimation') initEstimation();
   if (page === 'precision') renderPrecision(data);
   if (page === 'stations') initStations();
   if (page === 'entretien') initEntretien();
-  if (page === 'reglages') montrerReglage();
 }
 function changementAdresse() {
+  corrigerAdresse();
   const avant = document.querySelector('.page.on');
   montrerPage();
   if (!avant || avant.dataset.page !== pageCourante()) scrollTo({ top: 0 });
+}
+
+// ---- VÉHICULE AFFICHÉ ----
+function renderVehiculeSelect() {
+  $id('vehicule-select').innerHTML = vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('');
+}
+async function switchVehicle(id) {
+  currentVehicleId = parseInt(id);
+  memoVehicule(currentVehicleId);
+  renderVehiculeSelect();
+  await loadData();
+  if (pageCourante() === 'entretien') initEntretien();
+  toast('Véhicule : ' + (vehicules.find(v => v.id === currentVehicleId)?.nom || ''));
 }
 
 // ---- DONNÉES ----
@@ -139,11 +157,23 @@ function renderHistorique() {
 }
 
 // ---- PASTILLE « EN ATTENTE » ----
-function updateBadge() {
-  const n = data.filter(p => p.kmTotal === null).length;
-  const pastille = $id('tab-attente');
-  pastille.hidden = !n; pastille.textContent = n;
-  document.querySelectorAll('.fl-n-attente').forEach(el => { el.hidden = !n; el.textContent = n; });
+let pastilleAffichee = 0;
+function updateBadge() { montrerPastille(data.filter(p => p.kmTotal === null).length); }
+/* Commun.pastille redessine toute la barre et perd le logo du site (interface commune v1) :
+   on attend qu'il soit posé, puis on le remet. À retirer quand le hub le fera lui-même. */
+function montrerPastille(n, essais = 20) {
+  if (n === pastilleAffichee) return;
+  const logos = () => [...document.querySelectorAll('[data-commun-marque]')];
+  const html = logos().map(z => z.innerHTML);
+  if (Commun.contrat && html.some(h => !h) && essais > 0) {
+    clearTimeout(montrerPastille.attente);
+    montrerPastille.attente = setTimeout(montrerPastille, 150, n, essais - 1);
+    return;
+  }
+  clearTimeout(montrerPastille.attente);
+  pastilleAffichee = n;
+  Commun.pastille('historique', n);
+  logos().forEach((z, i) => { if (!z.childElementCount && html[i]) z.innerHTML = html[i]; });
 }
 
 // ---- KM AUTO ----
@@ -322,7 +352,7 @@ async function supprimerPlein(id) {
 }
 async function clearAll() {
   const v = vehicules.find(x => x.id === currentVehicleId);
-  const ok = await Encre.confirmer(`Tous les pleins de « ${v ? v.nom : 'ce véhicule'} » seront effacés. Pense à télécharger une sauvegarde avant (Réglages → Mes données).`,
+  const ok = await Encre.confirmer(`Tous les pleins de « ${v ? v.nom : 'ce véhicule'} » seront effacés. Pense à télécharger une sauvegarde avant (Paramètres → Exports).`,
     { ok: 'Tout effacer', danger: true, titre: "Effacer l'historique ?" });
   if (!ok) return;
   await deleteAllPleins(currentVehicleId); await loadData(); toast('Historique effacé');
@@ -392,7 +422,6 @@ function brancherActions() {
   $id('vehicule-select').addEventListener('change', (e) => switchVehicle(e.target.value));
   // Les graphiques et la carte reprennent les couleurs du thème quand il change.
   document.addEventListener('encre:apparence', () => {
-    majFavicon();
     if (pageCourante() === 'stats') renderStats();
     if (pageCourante() === 'precision') renderPrecision(data);
     if (stationsMap && userLat != null) renderStationsMap(userLat, userLng);
@@ -400,50 +429,17 @@ function brancherActions() {
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => setTimeout(() => document.dispatchEvent(new CustomEvent('encre:apparence')), 50));
 }
 
-function brancherRecherche() {
-  Encre.recherche.raccourcis = [
-    { titre: 'Nouveau plein', icone: 'plus', mots: 'ajouter essence carburant', action: openSaisie },
-    { titre: 'Historique', sous: 'Pleins complets et en attente', icone: 'clock', href: '#historique' },
-    { titre: 'Statistiques', sous: 'Dépenses, consommation, graphiques', icone: 'chart', mots: 'stats conso', href: '#stats' },
-    { titre: 'Stations', sous: 'Prix autour de toi, favoris', icone: 'fuel', mots: 'prix carte', href: '#stations' },
-    { titre: "Carnet d'entretien", sous: 'Interventions, factures, PDF', icone: 'wrench', mots: 'entretien garage', href: '#entretien' },
-    { titre: 'Estimation de trajet', icone: 'calc', mots: 'trajet calcul', href: '#estimation' },
-    { titre: 'Précision ODB', sous: "Fiabilité de l'ordinateur de bord", icone: 'target', mots: 'autonomie', href: '#precision' },
-    { titre: 'Apparence', sous: 'Couleur, thème', icone: 'palette', mots: 'couleur theme sombre clair', href: '#reglages/apparence' },
-    { titre: 'Mes véhicules', icone: 'car', mots: 'voiture', href: '#reglages/vehicules' },
-    { titre: 'Mes données', sous: 'Export CSV, sauvegarde', icone: 'layers', mots: 'export csv sauvegarde restaurer', href: '#reglages/donnees' },
-    { titre: 'Réglages', icone: 'gear', href: '#reglages' },
-  ];
-}
-
-// ---- ICÔNE DE L'ONGLET : suit la couleur d'accent ----
-function majFavicon() {
-  const lien = document.querySelector('link[rel="icon"]');
-  const logo = document.querySelector('.fl-logo');
-  if (!lien || !logo) return;
-  const acc = jeton('--accent'), fond = jeton('--bg');
-  const copie = logo.cloneNode(true);
-  copie.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  copie.querySelector('.fl-logo-fond').setAttribute('fill', fond);
-  copie.querySelectorAll('[fill="currentColor"]').forEach(el => el.setAttribute('fill', acc));
-  copie.querySelectorAll('[stroke="currentColor"]').forEach(el => el.setAttribute('stroke', acc));
-  copie.querySelector('.fl-logo-goutte').setAttribute('fill-opacity', '.6');
-  lien.type = 'image/svg+xml';
-  lien.href = 'data:image/svg+xml,' + encodeURIComponent(copie.outerHTML);
-}
-
 // ---- DÉMARRAGE ----
 async function initApp() {
   brancherActions();
-  brancherRecherche();
-  brancherReglages();
   brancherStations();
   brancherEntretien();
   addEventListener('hashchange', changementAdresse);
+  corrigerAdresse();
   montrerPage();
-  majFavicon();
   try {
     await loadVehicules();
+    renderVehiculeSelect();
     await loadTypes();
     try { await loadFavoris(); } catch (e) { /* les favoris ne sont pas indispensables */ }
     await loadData();

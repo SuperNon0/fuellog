@@ -1,23 +1,18 @@
 """FuelLog : fabrique Flask.
 
-Assemble la config, la base SQLite (réglages, comptes, tables métier), les
-chemins publics (santé, manifeste, icônes), le design « Encre » (design-encre/,
-servi tel quel sur /static/encre/) et les écrans FuelLog (app/).
-
-La connexion est faite par la passerelle Authentik : voir passerelle_auth.py et
-panel/comptes.py. Il n'y a ni page de connexion ni mot de passe dans FuelLog.
+Assemble la config, la base SQLite (réglages, comptes, tables métier), le kit de la
+Passerelle (panel/passerelle.py : connexion, barre, Paramètres, Claude, santé, icônes) et
+les écrans FuelLog (app/). Il n'y a ni page de connexion ni mot de passe dans FuelLog.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 
-from flask import Flask, render_template, request
-from jinja2 import ChoiceLoader, FileSystemLoader
+from flask import Flask, jsonify, render_template, request
 
 from .config import ROOT, Config
 
-DESIGN = os.path.join(ROOT, "design-encre")
 APP_STATIC = os.path.join(ROOT, "app", "static")
 EXTENSIONS = (".css", ".js", ".woff2", ".png", ".svg", ".webmanifest", ".json")
 
@@ -31,15 +26,14 @@ def empreinte_fichiers() -> str:
     if v:
         return v
     h = hashlib.sha1()
-    for racine in (DESIGN, APP_STATIC):
-        for dossier, sous, fichiers in sorted(os.walk(racine)):
-            sous.sort()
-            for nom in sorted(fichiers):
-                if nom.endswith(EXTENSIONS):
-                    chemin = os.path.join(dossier, nom)
-                    h.update(os.path.relpath(chemin, ROOT).encode())
-                    with open(chemin, "rb") as f:
-                        h.update(f.read())
+    for dossier, sous, fichiers in os.walk(APP_STATIC):
+        sous.sort()
+        for nom in sorted(fichiers):
+            if nom.endswith(EXTENSIONS):
+                chemin = os.path.join(dossier, nom)
+                h.update(os.path.relpath(chemin, ROOT).encode())
+                with open(chemin, "rb") as f:
+                    h.update(f.read())
     return h.hexdigest()[:10]
 
 
@@ -50,14 +44,9 @@ def _run_overlay_schema(db_module) -> None:
 
 
 def create_app(config_object: type = Config) -> Flask:
-    # Le design « Encre » est servi tel quel depuis design-encre/ sur /static/encre/.
-    app = Flask(__name__, static_folder=DESIGN, static_url_path="/static/encre")
+    app = Flask(__name__, static_folder=None)      # le style commun vient du hub (/commun/v1/)
     app.config.from_object(config_object)
     app.config["VERSION"] = empreinte_fichiers()
-
-    # Gabarits : app/templates, plus design-encre/ pour coller le sprite d'icônes (icones.svg).
-    app.jinja_loader = ChoiceLoader([FileSystemLoader(os.path.join(ROOT, "app", "templates")),
-                                     FileSystemLoader(DESIGN)])
 
     from . import db as db_module
     app.teardown_appcontext(db_module.close_db)
@@ -65,45 +54,42 @@ def create_app(config_object: type = Config) -> Flask:
         db_module.init_db()            # sauvegarde avant migration + réglages + comptes
         _run_overlay_schema(db_module)  # tables métier (app/schema.sql), CREATE IF NOT EXISTS
 
-    from .publiques import bp as publiques_bp
-    app.register_blueprint(publiques_bp)
+    from .passerelle import creer
+    creer(app)
 
     from app import register
     register(app)
 
-    @app.context_processor
-    def globaux():
-        from .comptes import compte_courant
-        return {"version": app.config["VERSION"], "compte": compte_courant()}
-
     # ?v=<empreinte> ajouté à toutes les adresses statiques (url_for).
     @app.url_defaults
     def _version_statique(endpoint, values):
-        if endpoint in ("static", "app.static") and "v" not in values:
+        if endpoint == "app.static" and "v" not in values:
             values["v"] = app.config["VERSION"]
 
     @app.before_request
     def garde_api():
         """Les appels qui modifient des données viennent des pages de FuelLog elles-mêmes
-        (en-tête X-FuelLog), pas d'un formulaire posé sur un autre site."""
-        if request.path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+        (en-tête X-FuelLog), pas d'un formulaire posé sur un autre site. Les adresses du kit
+        (réglages communs, Claude) ont leur propre contrôle : X-Site, jeton du hub ou de Claude."""
+        chemin = request.path
+        du_kit = chemin == "/api/mcp" or chemin.startswith(("/api/commun/", "/api/mcp/oauth/"))
+        if chemin.startswith("/api/") and not du_kit and request.method not in ("GET", "HEAD", "OPTIONS"):
             if request.headers.get("X-FuelLog") != "1":
-                from flask import jsonify
                 return jsonify({"error": "Requête refusée."}), 403
         return None
 
     @app.after_request
     def entetes(resp):
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        # Sans cette ligne, OpenStreetMap refuse d'envoyer la carte des stations.
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        resp.headers.setdefault("X-Frame-Options", "DENY")
-        if request.path.startswith(("/static/", "/app-static/")):
+        if request.path.startswith("/app-static/"):
             # Avec la bonne empreinte, le fichier ne change jamais : cache long. Sinon, toujours revérifier.
             if request.args.get("v") == app.config["VERSION"]:
                 resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             else:
                 resp.headers["Cache-Control"] = "no-cache"
-        elif request.path.startswith("/api/") or request.path == "/":
+        elif request.path.startswith("/api/") or request.path in ("/", "/parametres"):
             resp.headers["Cache-Control"] = "no-store"
         return resp
 

@@ -1,0 +1,14 @@
+[
+  {
+    "version": "0.9.0",
+    "date": "2026-12-24",
+    "titre": "FuelLog rejoint la Passerelle",
+    "points": [
+      "La connexion, la barre, les couleurs et les Paramètres sont les mêmes que sur tes autres sites.",
+      "« Nouveau plein » est en haut de chaque écran, à côté du véhicule.",
+      "Les mises à jour se font depuis la Passerelle, avec une sauvegarde avant et un retour automatique si FuelLog ne redémarre pas.",
+      "Claude peut lire tes pleins, tes entretiens, tes statistiques et les prix, ajouter un plein ou un entretien et compléter un plein. Il ne peut rien supprimer.",
+      "« Mes données » montre un aperçu avant de remplacer quoi que ce soit, et relit toujours les anciennes sauvegardes."
+    ]
+  }
+]

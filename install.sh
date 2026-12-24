@@ -7,9 +7,11 @@
 #
 # Options (variables d'environnement, toutes optionnelles) :
 #   BRANCH=main                  branche à installer
-#   PORT=8000                    port d'écoute
-#   PASSERELLE_CLE=...           clé de la passerelle (donnée par le hub ; sinon à coller dans .env)
+#   PASSERELLE_CLE=...           clé de la Passerelle (la ligne du même nom de son .env ; sinon à coller dans .env)
+#   EMAIL=...                    ton e-mail Authentik (le compte principal de FuelLog)
 #   REPO_URL=...                 dépôt (défaut : SuperNon0/fuellog)
+#
+# FuelLog est déjà installé ? Utilise plutôt deploy/passer-au-panel.sh : il garde tout et sait revenir en arrière.
 #
 set -euo pipefail
 
@@ -17,7 +19,7 @@ APP_DIR="/opt/fuellog"
 APP_USER="fuellog"
 SERVICE="fuellog"
 BRANCH="${BRANCH:-main}"
-PORT="${PORT:-8000}"
+PORT=8000                       # le même que dans passerelle.json
 REPO_URL="${REPO_URL:-https://github.com/SuperNon0/fuellog.git}"
 
 GN=$'\033[1;92m'; YW=$'\033[33m'; RD=$'\033[01;31m'; CL=$'\033[m'
@@ -26,6 +28,10 @@ ok()   { echo -e " ${GN}✓${CL} $1"; }
 die()  { echo -e " ${RD}✗${CL} $1" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "À lancer en root (ou via sudo)."
+
+if [ -d "${APP_DIR}/.git" ] && [ ! -f "${APP_DIR}/passerelle.json" ]; then
+  die "FuelLog est déjà installé dans une version d'avant le panel : lance deploy/passer-au-panel.sh."
+fi
 
 log "[1/6] Dépendances système"
 apt-get update -y -qq
@@ -55,11 +61,10 @@ if [ ! -f "${APP_DIR}/.env" ]; then
   cat > "${APP_DIR}/.env" <<EOF
 SECRET_KEY=${KEY}
 DATABASE_PATH=${APP_DIR}/data/fuellog.db
-# Clé de la passerelle : une seule ligne, copiée depuis le hub (ne la partage jamais).
+# Clé de la Passerelle : une seule ligne (ne la partage jamais).
 PASSERELLE_CLE=${PASSERELLE_CLE:-}
 PASSERELLE_URL_SITE=https://fuellog.super-nono.cc
-SERVICE_JETONS=
-FUELLOG_COMPTE_PRINCIPAL=
+FUELLOG_COMPTE_PRINCIPAL=${EMAIL:-}
 EOF
   ok ".env créé"
 fi
@@ -79,11 +84,11 @@ echo "════════════════════════�
 ok "FuelLog installé et démarré sur http://${IP}:${PORT}"
 echo "════════════════════════════════════════════════════════════════"
 echo " Étapes suivantes :"
-echo "  1. Dans le hub de la passerelle, ajoute le site « fuellog » → http://${IP}:${PORT}"
-echo "     (chemin public : /sante ; le manifeste et les icônes sont ouverts d'office)."
-echo "  2. Colle la clé de la passerelle dans ${APP_DIR}/.env (PASSERELLE_CLE=…, une seule ligne),"
-echo "     puis : systemctl restart ${SERVICE}"
-echo "  3. Pare-feu Proxmox du conteneur : n'autorise le port ${PORT} que depuis la passerelle."
-echo "  4. Ouvre https://fuellog.super-nono.cc : Authentik te connecte."
+echo "  1. Colle la clé de la Passerelle dans ${APP_DIR}/.env (PASSERELLE_CLE=…, une seule ligne)"
+echo "     et ton e-mail (FUELLOG_COMPTE_PRINCIPAL=…), puis : systemctl restart ${SERVICE}"
+echo "  2. Hub → Sites : ajoute « fuellog », ${IP}, port ${PORT}, type « Avec un agent »."
+echo "  3. Hub → Sites → FuelLog → « Brancher l'agent » : dossier ${APP_DIR}, branche ${BRANCH}."
+echo "  4. Pare-feu Proxmox du conteneur : le port ${PORT} seulement depuis la Passerelle."
+echo "  5. Ouvre https://fuellog.super-nono.cc."
 echo ""
 echo " Utile :  journalctl -u ${SERVICE} -f   ·   sauvegarde : sudo -u ${APP_USER} ${APP_DIR}/.venv/bin/python ${APP_DIR}/manage.py sauvegarder"

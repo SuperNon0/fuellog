@@ -24,7 +24,10 @@ Il y a trois façons d'arriver jusqu'à ton application :
    → brancher_mcp(app) et @mcp_requis (Flask), ou les fonctions de la partie 4 ailleurs
 
 Variables d'environnement lues :
-  PASSERELLE_CLE            le secret de la passerelle (hub → « Brancher un projet »)
+  PASSERELLE_CLE            le secret commun de la passerelle (hub → « Brancher un projet »). Avec l'agent du
+                            panel, la clé PROPRE au site est lue dans site.json (voir cles_acceptees) ;
+                            PASSERELLE_CLE reste dans le .env (elle sert aussi au guichet MCP).
+  PASSERELLE_SITE_JSON      chemin de site.json écrit par l'agent (défaut /var/lib/passerelle-agent/site.json)
   PASSERELLE_GROUPE_ADMINS  groupe des administrateurs (défaut « authentik Admins »)
   SERVICE_JETONS            jetons acceptés pour les machines : « nom:jeton,nom2:jeton2 »
   PASSERELLE_DEV_EMAIL      développement seulement : fait comme si cette personne
@@ -40,6 +43,7 @@ Variables d'environnement lues :
 from __future__ import annotations
 
 import base64
+import glob
 import hashlib
 import hmac
 import ipaddress
@@ -113,17 +117,89 @@ def _jetons() -> dict[str, str]:
     return out
 
 
+def _cle_passerelle() -> str:
+    """PASSERELLE_CLE du .env, nettoyée : guillemets, espaces et un « PASSERELLE_CLE= » collé
+    deux fois (la ligne copiée depuis le hub, collée après « PASSERELLE_CLE= ») sont retirés."""
+    cle = os.environ.get("PASSERELLE_CLE", "").strip().strip("\"'").strip()
+    while cle.startswith("PASSERELLE_CLE="):
+        cle = cle[len("PASSERELLE_CLE="):].strip().strip("\"'").strip()
+    return cle
+
+
+# ------------------------------------------------------------------ site.json (agent du panel)
+_SITE = {"chemin": "", "mtime": None, "lu": 0.0, "donnees": None, "erreur": False}
+_SITE_VERROU = threading.Lock()
+
+
+def site_json() -> dict | None:
+    """Le site.json écrit par l'agent du panel (relu quand il change, au plus une fois par seconde).
+
+    None : pas de fichier (site pas encore branché au panel → mode « ancien », PASSERELLE_CLE).
+    {}   : fichier présent mais illisible (droits, contenu abîmé) → cles_acceptees repasse sur PASSERELLE_CLE."""
+    chemin = os.environ.get("PASSERELLE_SITE_JSON", "/var/lib/passerelle-agent/site.json")
+    maintenant = time.monotonic()
+    with _SITE_VERROU:
+        if _SITE["chemin"] == chemin and maintenant - _SITE["lu"] < 1:
+            return _SITE["donnees"]
+        _SITE["chemin"], _SITE["lu"] = chemin, maintenant
+        try:
+            mtime = os.stat(chemin).st_mtime_ns
+        except FileNotFoundError:
+            _SITE["mtime"], _SITE["donnees"] = None, None
+            return None
+        except OSError:
+            _SITE["mtime"], _SITE["donnees"] = None, {}
+            return {}
+        if mtime != _SITE["mtime"]:
+            try:
+                with open(chemin, encoding="utf-8") as f:
+                    d = json.load(f)
+                _SITE["donnees"] = d if isinstance(d, dict) and d.get("format") == 1 else {}
+            except (OSError, ValueError):
+                _SITE["donnees"] = {}
+            _SITE["mtime"] = mtime
+        return _SITE["donnees"]
+
+
+def cles_acceptees() -> list[str]:
+    """Les clés X-Passerelle-Cle valables en ce moment.
+
+    Avec site.json : la clé du site, plus une ancienne clé ou la clé commune tant que leur « jusqua »
+    n'est pas passé (après « Régénérer », les connexions déjà ouvertes gardent l'ancien en-tête).
+    Sans clé utilisable dans site.json (pas de fichier, fichier illisible, agent coupé) : PASSERELLE_CLE,
+    comme un site pas branché. Un site s'affiche toujours, même sans agent (Noë, 16/12/2026)."""
+    from datetime import datetime, timezone
+    maintenant = datetime.now(timezone.utc)
+    sortie = []
+    for c in (site_json() or {}).get("cles") or []:
+        if not isinstance(c, dict) or not isinstance(c.get("valeur"), str) or len(c["valeur"]) < 16:
+            continue
+        jusqua = c.get("jusqua")
+        if jusqua:
+            try:
+                if datetime.fromisoformat(str(jusqua).replace("Z", "+00:00")) <= maintenant:
+                    continue
+            except ValueError:
+                continue
+        sortie.append(c["valeur"])
+    if not sortie:
+        cle = _cle_passerelle()
+        return [cle] if cle else []
+    return sortie
+
+
 # ------------------------------------------------------------------ 1. personnes
 def lire_utilisateur(entetes: Mapping) -> Utilisateur | None:
     """La personne connectée par Authentik, ou None (requête anonyme, directe ou forgée)."""
-    cle = os.environ.get("PASSERELLE_CLE", "").strip()
-    if not cle:
+    cles = cles_acceptees()
+    if not cles:
         dev = os.environ.get("PASSERELLE_DEV_EMAIL", "").strip()
-        if dev:
+        if dev and site_json() is None:   # jamais quand l'agent a écrit site.json
             groupes = ["authentik Admins"] if os.environ.get("PASSERELLE_DEV_ADMIN") == "1" else ["Membres"]
             return Utilisateur(email=dev, nom="Dev", username=dev, groupes=groupes)
         return None
-    if not _egal(_get(entetes, "X-Passerelle-Cle"), cle):
+    recue = _get(entetes, "X-Passerelle-Cle")
+    if not any([_egal(recue, c) for c in cles]):     # toutes comparées : même durée quelle que soit la clé
         return None
     email = _get(entetes, "X-Authentik-Email").lower()
     username = _get(entetes, "X-Authentik-Username")
@@ -250,7 +326,7 @@ def _deb64(s: str) -> bytes:
 
 
 def _cle_oauth(base: str) -> bytes:
-    secret = os.environ.get("PASSERELLE_MCP_SECRET", "").strip() or os.environ.get("PASSERELLE_CLE", "").strip()
+    secret = os.environ.get("PASSERELLE_MCP_SECRET", "").strip() or _cle_passerelle()
     if len(secret) < 32:
         raise RuntimeError("PASSERELLE_CLE (ou PASSERELLE_MCP_SECRET, 32 caractères ou plus) manque dans le .env du site.")
     # L'adresse du site entre dans la clé : un jeton d'un site ne vaut rien sur un autre.
@@ -547,6 +623,32 @@ def autoriser_post(base: str, form: Mapping, u: Utilisateur | None) -> Reponse:
 _codes_utilises: dict[str, int] = {}
 
 
+def _code_deja_servi(j: str, exp: int) -> bool:
+    """Un code ne sert qu'une fois, même quand plusieurs processus servent le site : un petit fichier par code,
+    à côté de celui de la génération (créé d'un coup, jamais deux fois). Dossier en lecture seule : la mémoire."""
+    maintenant = _maintenant()
+    with _verrou:
+        for k in [k for k, e in _codes_utilises.items() if e < maintenant]:
+            del _codes_utilises[k]
+        if j in _codes_utilises:
+            return True
+        _codes_utilises[j] = exp
+    base = _fichier_generation() + ".code-"
+    try:
+        for f in glob.glob(glob.escape(base) + "*"):
+            if os.path.getmtime(f) < time.time() - 2 * DUREE_CODE:
+                os.unlink(f)
+    except OSError:
+        pass                    # déjà effacé par l'autre processus
+    try:
+        os.close(os.open(base + hashlib.sha256(j.encode()).hexdigest()[:32], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _pkce_ok(verif: str, defi: str) -> bool:
     if not re.fullmatch(r"[A-Za-z0-9\-._~]{43,128}", verif or ""):
         return False
@@ -578,13 +680,8 @@ def jeton(base: str, form: Mapping, autorisation: str = "") -> Reponse:
             return _json({"error": "invalid_grant"}, 400)
         if not _pkce_ok(str(form.get("code_verifier") or ""), v["ch"]):
             return _json({"error": "invalid_grant"}, 400)
-        with _verrou:
-            maintenant = _maintenant()
-            for k in [k for k, e in _codes_utilises.items() if e < maintenant]:
-                del _codes_utilises[k]
-            if v["j"] in _codes_utilises:
-                return _json({"error": "invalid_grant"}, 400)
-            _codes_utilises[v["j"]] = v["exp"]
+        if _code_deja_servi(v["j"], v["exp"]):
+            return _json({"error": "invalid_grant"}, 400)
     elif genre == "refresh_token":
         v = desceller(base, form.get("refresh_token"), "rr_", "rt")
         if not v or v["c"] != client_id:
@@ -701,6 +798,9 @@ else:
             return _flask(jeton(_base(), form, request.headers.get("Authorization", "")))
 
         def deconnecter():
+            # En-tête posé par nos pages : le formulaire d'un autre site ne peut pas l'envoyer.
+            if not (request.headers.get("X-Site") or request.headers.get("X-Hub")):
+                return jsonify({"erreur": "Demande refusée : recharge la page."}), 403
             u = utilisateur()
             if u is None or not u.admin:
                 return jsonify({"erreur": "Réservé aux administrateurs."}), 403

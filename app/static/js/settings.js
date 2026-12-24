@@ -1,38 +1,49 @@
-/* FuelLog : véhicules, types d'entretien et page Réglages. */
-let vehicules = [];
-let currentVehicleId = null;
-let entretienTypes = [];
+/* =========================================================================
+   FuelLog : ses sections dans la page Paramètres commune.
+
+   /parametres est dessinée par le hub (Apparence, Mon compte, Mes données,
+   Claude, Mise à jour…). FuelLog y ajoute les siennes, déclarées dans
+   panel/passerelle.py et dessinées ici avec Commun.section(id, dessiner) :
+   saisie, vehicules, types, exports. Tout est propre à chaque compte et
+   s'enregistre dès que ça change. Seul script de cette page avec api.js et
+   vehicules.js : rien ici ne dépend des écrans (app.js…).
+   ========================================================================= */
+const bulleAide = (t, d) => `<button type="button" class="q" data-t="${escapeHtml(t)}" data-d="${escapeHtml(d)}" aria-label="Aide">?</button>`;
+
+/* Remplit une section ; en cas de panne, une phrase à la place d'un écran vide. */
+function sectionFuelLog(id, dessiner) {
+  Commun.section(id, async (el) => {
+    el.innerHTML = '<div class="sk ln"></div><div class="sk ln t"></div>';
+    try { await dessiner(el); } catch (e) { el.innerHTML = `<p class="statut err">${escapeHtml(e.message)}</p>`; }
+  });
+}
+
+// ---- SAISIE D'UN PLEIN ----
+sectionFuelLog('saisie', async (el) => {
+  el.innerHTML = `<div class="reg-sec"><div class="lbl-mono">Carburant proposé</div>
+    <div class="seg fl-seg-carbu" role="group" aria-label="Carburant proposé">
+      ${CONTEXTE.carburants.map(c => `<button type="button" data-v="${c}">${c}</button>`).join('')}
+    </div></div>`;
+  const allumer = (v) => el.querySelectorAll('[data-v]').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === v);
+    b.setAttribute('aria-pressed', b.dataset.v === v);
+  });
+  allumer(CONTEXTE.carburant);
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-v]');
+    if (!b || b.dataset.v === CONTEXTE.carburant) return;
+    allumer(b.dataset.v);
+    try {
+      const r = await saveReglages({ carburant: b.dataset.v });
+      if (r.error) throw new Error(r.error);
+      CONTEXTE.carburant = b.dataset.v;
+      toast('Enregistré');
+    } catch (err) { allumer(CONTEXTE.carburant); toast(err.message, true); }
+  });
+});
+
+// ---- MES VÉHICULES ----
 let editVehiculeId = null;
-
-function lireVehiculeMemo() { try { return parseInt(localStorage.getItem('fuellog_vehicule')) || null; } catch (e) { return null; } }
-function memoVehicule(id) { try { if (id) localStorage.setItem('fuellog_vehicule', id); else localStorage.removeItem('fuellog_vehicule'); } catch (e) { /* stockage indisponible */ } }
-currentVehicleId = lireVehiculeMemo();
-
-// ---- VÉHICULES ----
-async function loadVehicules() {
-  vehicules = await getVehicules();
-  if (!currentVehicleId || !vehicules.some(v => v.id === currentVehicleId)) {
-    currentVehicleId = vehicules.length ? vehicules[0].id : null;
-    memoVehicule(currentVehicleId);
-  }
-  renderVehiculeSelect();
-  renderVehicules();
-}
-
-function renderVehiculeSelect() {
-  const sel = $id('vehicule-select');
-  if (!sel) return;
-  sel.innerHTML = vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('');
-}
-
-async function switchVehicle(id) {
-  currentVehicleId = parseInt(id);
-  memoVehicule(currentVehicleId);
-  renderVehicules();
-  await loadData();
-  if (pageCourante() === 'entretien') initEntretien();
-  toast('Véhicule : ' + (vehicules.find(v => v.id === currentVehicleId)?.nom || ''));
-}
 
 function renderVehicules() {
   const vl = $id('param-vehicules');
@@ -84,7 +95,7 @@ async function validerVehicule() {
   }
   await fermerFeuille();
   await loadVehicules();
-  await loadData();
+  renderVehicules();
   toast('Véhicule enregistré');
 }
 
@@ -98,17 +109,25 @@ async function supprimerVehicule(id) {
   if (r && r.error) { toast(r.error, true); return; }
   if (currentVehicleId === id) { currentVehicleId = null; memoVehicule(null); }
   await loadVehicules();
-  await loadData();
+  renderVehicules();
   toast('Véhicule supprimé');
 }
 
-// ---- TYPES D'ENTRETIEN ----
-async function loadTypes() {
-  entretienTypes = await getTypes();
-  renderTypes();
-  return entretienTypes;
-}
+sectionFuelLog('vehicules', async (el) => {
+  await loadVehicules();
+  el.innerHTML = `<div class="liste-r" id="param-vehicules"></div>
+    <div class="ligne fl-sous"><button type="button" class="btn pri" data-nouveau-vehicule>${ic('plus', 's18')}Ajouter un véhicule</button></div>`;
+  renderVehicules();
+  el.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-modif-vehicule]');
+    const s = e.target.closest('[data-suppr-vehicule]');
+    if (e.target.closest('[data-nouveau-vehicule]')) ouvrirVehicule(null);
+    else if (m) ouvrirVehicule(Number(m.dataset.modifVehicule));
+    else if (s) supprimerVehicule(Number(s.dataset.supprVehicule));
+  });
+});
 
+// ---- TYPES D'ENTRETIEN ----
 function renderTypes() {
   const tl = $id('param-types');
   if (!tl) return;
@@ -125,6 +144,7 @@ async function ajouterType(e) {
   if (r && r.error) { toast(r.error, true); return; }
   input.value = '';
   await loadTypes();
+  renderTypes();
   toast('Type ajouté');
 }
 
@@ -132,117 +152,68 @@ async function supprimerType(id) {
   const t = entretienTypes.find(x => x.id === id);
   await deleteType(id);
   await loadTypes();
-  if (t) Encre.toast(`« ${t.nom} » retiré`, { annuler: async () => { await addType(t.nom); await loadTypes(); } });
+  renderTypes();
+  if (t) Encre.toast(`« ${t.nom} » retiré`, { annuler: async () => { await addType(t.nom); await loadTypes(); renderTypes(); } });
 }
 
-// ---- DONNÉES ----
-function exporterCSV(type) {
-  const q = currentVehicleId ? '?vehicule=' + currentVehicleId : '';
-  location.href = `/api/donnees/csv/${type}${q}`;
-  toast('Téléchargement du fichier CSV…');
-}
-
-function exporterBackup() {
-  location.href = '/api/donnees/backup';
-  toast('Téléchargement de la sauvegarde…');
-}
-
-async function declencherImport() {
-  const ok = await Encre.confirmer('Toutes tes données actuelles (véhicules, pleins, entretiens, favoris) seront remplacées par celles du fichier.',
-    { titre: 'Restaurer une sauvegarde ?', ok: 'Choisir le fichier', danger: true });
-  if (ok) $id('import-file-input').click();
-}
-
-async function importerBackup(input) {
-  const file = input.files[0];
-  input.value = '';
-  if (!file) return;
-  toast('Lecture du fichier…');
-  let obj;
-  try { obj = JSON.parse(await file.text()); } catch (e) { toast('Ce fichier n’est pas une sauvegarde FuelLog lisible.', true); return; }
-  const r = await importBackup(obj);
-  if (r && r.error) { toast(r.error, true); return; }
-  currentVehicleId = null; memoVehicule(null);
-  await loadVehicules();
+sectionFuelLog('types', async (el) => {
   await loadTypes();
-  await loadData();
-  toast(`Restauré : ${r.vehicules} véhicule(s), ${r.pleins} plein(s)`);
-}
-
-// ---- MISE À JOUR (admin) ----
-async function mettreAJour() {
-  const ok = await Encre.confirmer("FuelLog va récupérer la dernière version puis redémarrer. La page se recharge toute seule après 30 secondes environ.",
-    { titre: 'Mettre à jour FuelLog ?', ok: 'Mettre à jour' });
-  if (!ok) return;
-  const log = $id('maj-log');
-  const r = await apiCall('POST', '/api/maj');
-  const bloc = (titre, x) => x ? `$ ${titre} (code ${x.code})\n${(x.out || '') + (x.err || '')}`.trim() : '';
-  log.hidden = false;
-  log.textContent = [bloc('git fetch', r.fetch), bloc('git reset', r.reset), bloc('pip install', r.pip)].filter(Boolean).join('\n\n') || (r.error || '');
-  if (!r.ok) { toast(r.error || 'La mise à jour a échoué : regarde le journal.', true); return; }
-  toast(r.reloaded ? 'Mise à jour faite : rechargement dans 30 secondes' : 'Mise à jour faite : redémarre le service pour la prendre en compte');
-  if (r.reloaded) setTimeout(() => location.reload(), 30000);
-}
-
-// ---- PAGE RÉGLAGES (#reglages ou #reglages/<panneau>) ----
-function montrerReglage() {
-  const reg = $id('reglages');
-  if (!reg) return;
-  const panneaux = [...reg.querySelectorAll('.reg-panneau')].map(s => s.dataset.panneau);
-  const sous = decodeURIComponent(location.hash.slice(1)).split('/')[1] || '';
-  const choisi = panneaux.includes(sous) ? sous : null;
-  reg.classList.toggle('detail', !!choisi);
-  const montre = choisi || panneaux[0];
-  reg.querySelectorAll('.reg-panneau').forEach(s => { s.hidden = s.dataset.panneau !== montre; });
-  reg.querySelectorAll('[data-reg]').forEach(a => a.classList.toggle('on', a.dataset.reg === montre));
-  if (choisi) scrollTo({ top: 0 });
-}
-
-function brancherReglages() {
-  const reg = $id('reglages');
-  // Carburant proposé à la saisie : enregistré dès qu'on le touche.
-  $id('reg-carburant').addEventListener('click', async (e) => {
-    const b = e.target.closest('button[data-v]');
-    if (!b || b.classList.contains('on')) return;
-    const avant = reg.querySelector('#reg-carburant .on');
-    reg.querySelectorAll('#reg-carburant button').forEach(x => x.classList.toggle('on', x === b));
-    const r = await saveReglages({ carburant: b.dataset.v });
-    if (r && r.error) {
-      reg.querySelectorAll('#reg-carburant button').forEach(x => x.classList.toggle('on', x === avant));
-      toast(r.error, true); return;
-    }
-    CONTEXTE.carburant = b.dataset.v;
-    toast('Carburant proposé : ' + b.dataset.v);
-  });
-
-  $id('btn-nouveau-vehicule').addEventListener('click', () => ouvrirVehicule(null));
-  $id('param-vehicules').addEventListener('click', (e) => {
-    const m = e.target.closest('[data-modif-vehicule]');
-    const s = e.target.closest('[data-suppr-vehicule]');
-    if (m) ouvrirVehicule(Number(m.dataset.modifVehicule));
-    if (s) supprimerVehicule(Number(s.dataset.supprVehicule));
-  });
-
-  $id('form-type').addEventListener('submit', ajouterType);
-  $id('param-types').addEventListener('click', (e) => {
+  el.innerHTML = `<div class="chips fl-chips-l" id="param-types"></div>
+    <form class="ligne fl-cherche fl-sous">
+      <input class="input" type="text" id="param-type-input" placeholder="Ex. : Vidange, Distribution…" aria-label="Nouveau type d'entretien">
+      <button type="submit" class="btn">${ic('plus', 's18')}Ajouter</button>
+    </form>`;
+  renderTypes();
+  el.querySelector('form').addEventListener('submit', ajouterType);
+  el.addEventListener('click', (e) => {
     const s = e.target.closest('[data-suppr-type]');
     if (s) supprimerType(Number(s.dataset.supprType));
   });
+});
 
-  reg.querySelectorAll('[data-export-csv]').forEach(b => b.addEventListener('click', () => exporterCSV(b.dataset.exportCsv)));
-  $id('btn-backup').addEventListener('click', exporterBackup);
-  $id('btn-restaurer').addEventListener('click', declencherImport);
-  $id('import-file-input').addEventListener('change', (e) => importerBackup(e.target));
+// ---- EXPORTS ----
+/* Les admins ont « Mes données » pour tout remettre ; les autres personnes le font ici, dans leur compte. */
+sectionFuelLog('exports', async (el) => {
+  if (!vehicules.length) await loadVehicules();
+  const ligne = (titre, aide, bouton) => `<div class="reg-l"><div class="tx"><b>${titre} ${bulleAide(titre, aide)}</b></div>${bouton}</div>`;
+  const lien = (attribut) => `<a class="btn sm" download ${attribut}>${ic('download', 's16')}Télécharger</a>`;
+  el.innerHTML = `<div class="reg-sec fl-exp-veh"><label class="lbl" for="exp-vehicule">Véhicule</label>
+      <select class="select" id="exp-vehicule">${vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('')}</select></div>
+    ${ligne('Pleins en CSV', 'Un tableau avec tous les pleins du véhicule choisi.', lien('data-csv="pleins"'))}
+    ${ligne('Entretiens en CSV', 'Un tableau avec toutes les interventions du véhicule choisi.', lien('data-csv="entretiens"'))}
+    ${ligne('Tout mon FuelLog', 'Un seul fichier avec tous tes véhicules, pleins, entretiens, favoris et factures.', lien('href="/api/donnees/backup"'))}
+    ${CONTEXTE.admin ? '' : ligne('Restaurer', 'Remplace toutes tes données par celles d’un fichier « Tout mon FuelLog ». Un aperçu s’affiche avant.', `<button type="button" class="btn sm dn" data-restaurer>${ic('upload', 's16')}Choisir…</button>`)}`;
+  const choix = $id('exp-vehicule');
+  const viser = () => el.querySelectorAll('[data-csv]').forEach(a => {
+    a.href = `/api/donnees/csv/${a.dataset.csv}?vehicule=${choix.value}`;
+  });
+  viser();
+  choix.addEventListener('change', viser);
+  const restaurer = el.querySelector('[data-restaurer]');
+  if (restaurer) restaurer.addEventListener('click', choisirSauvegarde);
+});
 
-  const maj = $id('maj-btn');
-  if (maj) maj.addEventListener('click', () => Encre.occupe(maj, mettreAJour));
+function choisirSauvegarde() {
+  const entree = document.createElement('input');
+  entree.type = 'file';
+  entree.accept = 'application/json,.json';
+  entree.addEventListener('change', () => restaurerSauvegarde(entree.files[0]));
+  entree.click();
+}
 
-  // Retour à la liste sur téléphone.
-  reg.querySelector('.reg-retour').addEventListener('click', (e) => { e.preventDefault(); location.hash = '#reglages'; });
-
-  // Installation sur l'écran d'accueil (Android / Chrome).
-  let invite = null;
-  const bouton = $id('installer-pwa');
-  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); invite = e; bouton.hidden = false; });
-  bouton.addEventListener('click', async () => { if (!invite) return; invite.prompt(); await invite.userChoice; invite = null; bouton.hidden = true; });
+async function restaurerSauvegarde(fichier) {
+  if (!fichier) return;
+  let donnees;
+  try { donnees = JSON.parse(await fichier.text()); } catch (e) { toast('Ce fichier n’est pas une sauvegarde FuelLog lisible.', true); return; }
+  try {
+    const apercu = await importBackup({ donnees, confirmer: false });
+    if (apercu.error) throw new Error(apercu.error);
+    const ok = await Encre.confirmer(apercu.message, { titre: 'Restaurer', ok: 'Restaurer', danger: true, detail: 'Une sauvegarde de l’état actuel est faite d’abord.' });
+    if (!ok) return;
+    const r = await importBackup({ donnees, confirmer: true });
+    if (r.error) throw new Error(r.error);
+    toast(r.message);
+    memoVehicule(null);
+    setTimeout(() => location.reload(), 1500);
+  } catch (e) { toast(e.message, true); }
 }

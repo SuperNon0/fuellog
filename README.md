@@ -1,9 +1,9 @@
 # FuelLog
 
 Application web de **suivi de carburant et d'entretien** pour un ou plusieurs
-véhicules, publiée sur **https://fuellog.super-nono.cc** derrière la passerelle
-Authentik de super-nono.cc. Design **Encre 1.3**. Règles pour travailler dessus :
-[`CLAUDE.md`](CLAUDE.md).
+véhicules, publiée sur **https://fuellog.super-nono.cc**. C'est un site du panel de la
+Passerelle : connexion, barre, Paramètres, style et mises à jour viennent du hub. Règles
+pour travailler dessus : [`CLAUDE.md`](CLAUDE.md).
 
 ---
 
@@ -27,11 +27,10 @@ Authentik de super-nono.cc. Design **Encre 1.3**. Règles pour travailler dessus
 - **Export CSV** (pleins, entretiens).
 - **Un compte par personne** : chacun a ses véhicules et ses pleins ; la connexion
   passe par Authentik (passerelle super-nono.cc).
-- **Réglages** : apparence (5 couleurs, thème auto/clair/sombre), mon compte,
-  ajout à l'écran d'accueil, carburant proposé, véhicules, types d'entretien, données.
-- **Appli sur l'écran d'accueil** : `/manifest.webmanifest`, icônes dans `/icones/`.
-
----
+- **Paramètres** : la page commune à tous les sites, avec quatre sections à FuelLog
+  (saisie d'un plein, mes véhicules, types d'entretien, exports).
+- **Claude** : il lit les véhicules, pleins, statistiques, entretiens et prix des stations ; il
+  ajoute un plein ou un entretien et complète un plein. Il ne peut rien supprimer.
 
 ---
 
@@ -54,26 +53,40 @@ bash <(curl -fsSL https://raw.githubusercontent.com/SuperNon0/fuellog/main/insta
 L'installeur crée un utilisateur `fuellog`, un venv Python, le fichier `.env` et un
 **service systemd** (redémarrage automatique), puis démarre tout.
 
-## Brancher sur la passerelle
+## Passer une installation existante au panel
 
-1. **Hub** : Sites → ajouter `fuellog` → `http://<ip>:8000`. Chemin ouvert sans
-   connexion : `/sante` (le manifeste et les icônes sont ouverts d'office).
-   Accès : « Réservé à certains groupes » si tu veux limiter qui entre.
-2. **`.env`** : colle `PASSERELLE_CLE=` (une seule ligne) depuis le hub, puis
-   `systemctl restart fuellog`.
-3. **Pare-feu Proxmox** du conteneur : port 8000 ouvert seulement depuis l'IP de la passerelle.
-4. Depuis le LXC de la passerelle :
-   `./verifier-site.sh fuellog <ip>:8000 --sans-mcp --chemins "/sante" --page-privee /api/vehicules`
+En root, dans le conteneur de FuelLog, une seule fois (marche depuis l'ancienne version comme
+depuis celle du 4/12) :
+
+```bash
+export BRANCHE=panel-passerelle          # main une fois la pull request fusionnée
+curl -fsSLO https://raw.githubusercontent.com/SuperNon0/fuellog/$BRANCHE/deploy/passer-au-panel.sh
+bash passer-au-panel.sh ton.email@exemple.fr
+```
+
+Le script vérifie tout d'abord, garde la base, les factures, le `.env` et l'unité systemd dans
+`/root/fuellog-avant-panel-<date>/`, puis passe à la nouvelle version. Au moindre problème, il
+remet tout comme avant. Il affiche à la fin la commande pour revenir en arrière à la main.
+
+## Brancher sur la Passerelle
+
+1. **Hub** → Sites → FuelLog → Modifier : l'IP, le port 8000, le logo, le type « Avec un
+   agent » et qui peut l'ouvrir.
+2. **Hub** → Sites → FuelLog → « Brancher l'agent » : dossier `/opt/fuellog` ; coller la
+   commande dans le conteneur.
+3. **Pare-feu Proxmox** du conteneur : port 8000 ouvert seulement depuis l'IP de la Passerelle.
 
 ## Architecture
 
 ```
 fuellog/
-├── passerelle_auth.py   identité Authentik (copié tel quel du kit)
-├── design-encre/        design Encre 1.3 (copié tel quel du hub)
-├── panel/               fondation : app Flask, base, comptes, pages publiques
-├── app/                 métier : routes /api/*, fuellog.html, JS et CSS du site
-├── deploy/              fuellog.service
+├── passerelle_kit.py · passerelle_auth.py   le kit de la Passerelle (copié tel quel)
+├── passerelle.json      ce que l'agent doit savoir (service, santé, sauvegarde)
+├── nouveautes.json      la version et ce qui a changé
+├── panel/               fondation : app Flask, base, comptes, déclaration au kit
+├── app/                 métier : routes, calculs, données, outils Claude, écrans
+├── tests/               python -m pytest tests -q
+├── deploy/              fuellog.service, passer-au-panel.sh
 └── install.sh · proxmox/fuellog-lxc.sh · run.py · wsgi.py · manage.py
 ```
 
@@ -85,7 +98,6 @@ Voir [`.env.example`](.env.example).
 |---|---|
 | `PASSERELLE_CLE` | clé de la passerelle (obligatoire en production, une seule ligne) |
 | `PASSERELLE_URL_SITE` | `https://fuellog.super-nono.cc` |
-| `SERVICE_JETONS` | jetons des robots (`nom:jeton,…`) : vide, FuelLog n'a pas de chemin machine |
 | `FUELLOG_COMPTE_PRINCIPAL` | e-mail qui reprend les données d'avant la passerelle (compte n° 1) |
 | `DATABASE_PATH` | chemin de la base SQLite |
 | `SECRET_KEY` | facultatif |
@@ -96,12 +108,8 @@ Voir [`.env.example`](.env.example).
   (dans `data/sauvegardes/`). Une sauvegarde est aussi faite toute seule avant
   chaque migration de la base.
 - **Comptes** : `sudo -u fuellog .venv/bin/python manage.py comptes`.
-- **Mise à jour** : Réglages → Mise à jour (administrateurs), ou :
-  ```bash
-  cd /opt/fuellog && sudo -u fuellog git pull && \
-    sudo -u fuellog .venv/bin/pip install -q -r requirements.txt && \
-    sudo systemctl restart fuellog
-  ```
+- **Mise à jour** : Paramètres → Mise à jour, ou depuis le hub. L'agent sauvegarde avant et
+  revient tout seul en arrière si le site ne redémarre pas.
 - **Santé** : `curl http://<ip>:8000/sante` répond `ok`.
 - **Logs** : `journalctl -u fuellog -f`
 
@@ -112,3 +120,8 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 PASSERELLE_DEV_EMAIL=toi@exemple.fr PASSERELLE_DEV_ADMIN=1 python run.py   # http://127.0.0.1:8000
 ```
+
+Sur ton PC, le style et la barre viennent du hub (`/commun/v1/`) : sans accès au hub ni copie
+faite par l'agent, les pages s'affichent sans leur habillage.
+
+Tests : `pip install pytest` puis `python -m pytest tests -q`.
