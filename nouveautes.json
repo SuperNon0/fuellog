@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.9.2",
+    "date": "2026-12-25",
+    "titre": "Plus d'échec silencieux",
+    "points": [
+      "Si l'enregistrement d'un plein ou d'un entretien échoue, FuelLog le dit et garde ce que tu as écrit.",
+      "Quand ta connexion expire, le bandeau « Se reconnecter » s'affiche au lieu de recharger la page.",
+      "Si l'envoi d'une facture échoue, réessayer ne crée plus un deuxième entretien.",
+      "Après minuit, la date proposée est bien celle du jour.",
+      "Le style commun est compressé et gardé par le navigateur, avec la dernière version de la Passerelle."
+    ]
+  },
+  {
     "version": "0.9.1",
     "date": "2026-12-24",
     "titre": "Installation plus sûre",

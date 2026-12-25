@@ -6,24 +6,39 @@ const API_STATIONS = '/api/stations';
 
 class ErreurApi extends Error {}
 
-async function apiCall(method, url, body) {
-  const res = await fetch(url, {
+/* Envoie une demande et lit la réponse. Un échec devient une phrase claire (ErreurApi). La connexion
+   expirée est reconnue par le hub, qui montre son bandeau « Se reconnecter » : la page n'est jamais
+   rechargée toute seule, pour ne pas perdre un formulaire en cours. */
+async function envoyer(url, options) {
+  const connexion = async () => {
+    const { expiree } = await Commun.connexion.verifier();
+    if (expiree) throw new ErreurApi('Ta connexion a expiré : reconnecte-toi.');
+  };
+  let res;
+  try { res = await fetch(url, options); } catch (e) {
+    await connexion();
+    throw new ErreurApi('FuelLog ne répond pas. Vérifie ton réseau, puis réessaie.');
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (res.status === 401 || (res.redirected && !data)) await connexion();
+  if (res.status !== 401 && !res.ok && data && data.error) return data;
+  if (!res.ok || data === null) throw new ErreurApi((data && (data.erreur || data.error)) || `FuelLog a répondu une erreur (${res.status}).`);
+  return data;
+}
+
+function apiCall(method, url, body) {
+  return envoyer(url, {
     method,
     headers: { 'X-FuelLog': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401) {
-    // La connexion Authentik a expiré : recharger repasse par la passerelle.
-    window.Encre && Encre.toastErr('Connexion expirée : rechargement de la page…');
-    setTimeout(() => location.reload(), 1200);
-    return new Promise(() => {});
-  }
-  let data = null;
-  try { data = await res.json(); } catch (e) { data = null; }
-  if (!res.ok && data && data.error) return data;
-  if (!res.ok) throw new ErreurApi((data && data.erreur) || 'Le serveur a répondu ' + res.status + '.');
-  return data;
 }
+
+/* Un appel raté que personne n'a rattrapé se dit quand même : jamais d'échec silencieux. */
+addEventListener('unhandledrejection', (e) => {
+  if (e.reason instanceof ErreurApi) { e.preventDefault(); toast(e.reason.message, true); }
+});
 
 // Pleins
 async function getPleins(vehiculeId) { return apiCall('GET', vehiculeId ? `${API_PLEINS}?vehicule=${vehiculeId}` : API_PLEINS); }
@@ -54,9 +69,7 @@ async function deleteEntretienFichier(fid) { return apiCall('DELETE', `${API_ENT
 async function uploadEntretienFichiers(id, files) {
   const fd = new FormData();
   for (const f of files) fd.append('fichiers', f);
-  const res = await fetch(`${API_ENTRETIENS}/${id}/fichiers`, { method: 'POST', body: fd, headers: { 'X-FuelLog': '1' } });
-  if (!res.ok) throw new ErreurApi('Envoi des fichiers refusé (' + res.status + ').');
-  return res.json();
+  return envoyer(`${API_ENTRETIENS}/${id}/fichiers`, { method: 'POST', body: fd, headers: { 'X-FuelLog': '1' } });
 }
 
 // Véhicules
@@ -107,6 +120,8 @@ function fermerFeuille() {
   return f && !f.ferme ? f.fermer() : Promise.resolve();
 }
 const $id = (id) => document.getElementById(id);
+/* La date du jour, à l'heure de l'appareil (toISOString donnerait la veille après minuit). */
+function aujourdhui() { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); }
 
 /* Couleurs des graphiques et de la carte : lues dans les jetons de encre.css. */
 function jeton(nom) { return getComputedStyle(document.documentElement).getPropertyValue(nom).trim(); }

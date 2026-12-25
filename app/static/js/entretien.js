@@ -4,7 +4,11 @@ let editEntretienId = null;
 
 async function initEntretien() {
   try { if (!entretienTypes.length) await loadTypes(); } catch (e) { /* liste vide */ }
-  try { entretiens = await getEntretiens(currentVehicleId); } catch (e) { entretiens = []; }
+  try { entretiens = await getEntretiens(currentVehicleId); } catch (e) {
+    $id('entretien-total').textContent = '';
+    $id('entretien-list').innerHTML = `<p class="statut err">${escapeHtml(e.message)}</p>`;
+    return;
+  }
   renderEntretiens();
 }
 
@@ -60,7 +64,7 @@ function ouvrirEntretien(id) {
     $id('ent-cout').value = e.cout > 0 ? e.cout : '';
     $id('ent-commentaire').value = e.commentaire || '';
   } else {
-    $id('ent-date').value = new Date().toISOString().split('T')[0];
+    $id('ent-date').value = aujourdhui();
     const km = dernierKm();
     $id('ent-km').value = km ?? '';
   }
@@ -84,7 +88,7 @@ async function validerEntretien() {
     } else {
       const r = await addEntretien({ date, km, categorie, commentaire, cout, vehicule_id: currentVehicleId });
       if (r && r.error) { toast(r.error, true); return; }
-      id = r.id;
+      id = editEntretienId = r.id;   // si l'envoi d'une facture rate, réessayer ne crée pas un doublon
     }
     if (files && files.length) await uploadEntretienFichiers(id, files);
     await fermerFeuille();

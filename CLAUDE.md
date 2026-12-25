@@ -45,7 +45,7 @@ jour viennent du hub. Tous les textes de l'interface et les réponses sont en **
 1. Chaque page charge `/commun/v1/commun.css` et `/commun/v1/commun.js` (`_head.html`), puis
    `fuellog.css` et les scripts de FuelLog. Plus de `design-encre/`, plus de copie du style.
 2. **La barre est dessinée par le hub** à partir de `kit.menu(...)`. Ne jamais en remettre une
-   dans la page. Le nombre de pleins en attente : `montrerPastille()` dans `app.js`.
+   dans la page. Le nombre de pleins en attente : `updateBadge()` dans `app.js`.
    Pas de `data-page` sur `<body>` de la page principale : c'est l'ancre qui dit l'écran.
 3. **« Nouveau plein » est le geste principal** : à un appui sur chaque écran (`.fl-veh`).
 4. `/parametres` est la page commune. Un réglage de FuelLog est une section

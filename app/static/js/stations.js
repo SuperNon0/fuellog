@@ -20,7 +20,7 @@ async function loadFavoris() {
       const mem = stationsFavoris.find(x => x.id === f.id);
       return { ...f, prix: (live && live.prix) || (mem && mem.prix) || f.prix || {} };
     });
-  } catch (e) { stationsFavoris = []; }
+  } catch (e) { /* on garde ceux déjà connus */ }
   updateStationDropdown();
 }
 

@@ -158,22 +158,9 @@ function renderHistorique() {
 
 // ---- PASTILLE « EN ATTENTE » ----
 let pastilleAffichee = 0;
-function updateBadge() { montrerPastille(data.filter(p => p.kmTotal === null).length); }
-/* Commun.pastille redessine toute la barre et perd le logo du site (interface commune v1) :
-   on attend qu'il soit posé, puis on le remet. À retirer quand le hub le fera lui-même. */
-function montrerPastille(n, essais = 20) {
-  if (n === pastilleAffichee) return;
-  const logos = () => [...document.querySelectorAll('[data-commun-marque]')];
-  const html = logos().map(z => z.innerHTML);
-  if (Commun.contrat && html.some(h => !h) && essais > 0) {
-    clearTimeout(montrerPastille.attente);
-    montrerPastille.attente = setTimeout(montrerPastille, 150, n, essais - 1);
-    return;
-  }
-  clearTimeout(montrerPastille.attente);
-  pastilleAffichee = n;
-  Commun.pastille('historique', n);
-  logos().forEach((z, i) => { if (!z.childElementCount && html[i]) z.innerHTML = html[i]; });
+function updateBadge() {
+  const n = data.filter(p => p.kmTotal === null).length;
+  if (n !== pastilleAffichee) Commun.pastille('historique', pastilleAffichee = n);
 }
 
 // ---- KM AUTO ----
@@ -188,7 +175,7 @@ function refreshKmNotice() {
 // ---- NOUVEAU PLEIN ----
 function openSaisie() {
   ouvrirFeuille('tpl-saisie', 'Nouveau plein');
-  $id('f-date').value = new Date().toISOString().split('T')[0];
+  $id('f-date').value = aujourdhui();
   const carb = CONTEXTE.carburant === 'E10' || CONTEXTE.carburant === 'SP95' ? 'SP95' : CONTEXTE.carburant;
   if ([...$id('f-type').options].some(o => o.value === carb)) $id('f-type').value = carb;
   refreshKmNotice();
