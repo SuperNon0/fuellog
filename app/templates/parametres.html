@@ -1,0 +1,40 @@
+{% from "_macros.html" import ic, q -%}
+<!doctype html>
+<html lang="fr">
+<head>
+{% include "_head.html" %}
+  <title>Paramètres · FuelLog</title>
+</head>
+<body data-page="parametres">
+{% include "_icones.html" %}
+<div class="app">
+  <div class="main">
+    <main class="pages">
+      <section class="page on">
+        <div class="page-h"><h1 class="page-t">Paramètres</h1></div>
+        {#- La page commune. Les sections de FuelLog sont dessinées par settings.js. #}
+        <div data-commun-parametres></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<template id="tpl-vehicule">
+  <div class="form fl-form">
+    <div><label class="lbl" for="veh-nom">Nom</label><input class="input" type="text" id="veh-nom" placeholder="Ex. : Ma Clio"></div>
+    <div class="fl-deux">
+      <div><label class="lbl" for="veh-marque">Marque</label><input class="input" type="text" id="veh-marque" placeholder="Renault"></div>
+      <div><label class="lbl" for="veh-modele">Modèle</label><input class="input" type="text" id="veh-modele" placeholder="Clio IV"></div>
+      <div><label class="lbl" for="veh-immat">Immatriculation</label><input class="input" type="text" id="veh-immat" placeholder="AB-123-CD"></div>
+      <div><label class="lbl" for="veh-annee">Année</label><input class="input" type="number" id="veh-annee" min="1950" max="2100" inputmode="numeric" placeholder="2018"></div>
+    </div>
+    <div class="ligne fl-actions"><button type="button" class="btn gh" data-fermer>Annuler</button><button type="button" class="btn pri" id="btn-valider-vehicule">{{ ic("check", "s18") }}Enregistrer</button></div>
+  </div>
+</template>
+
+<script type="application/json" id="fl-contexte">{{ contexte|tojson }}</script>
+<script src="{{ url_for('app.static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/vehicules.js') }}"></script>
+<script src="{{ url_for('app.static', filename='js/settings.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+  <meta charset="utf-8">
+  <!-- Le style, la barre, le manifeste et les icônes viennent du hub par ces deux lignes. -->
+  <link rel="stylesheet" href="/commun/v1/commun.css">
+  <script src="/commun/v1/commun.js"></script>
+  {% for href in feuilles_vendor|default([]) %}<link rel="stylesheet" href="{{ href }}">
+  {% endfor %}<link rel="stylesheet" href="{{ url_for('app.static', filename='css/fuellog.css') }}">

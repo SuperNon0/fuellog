@@ -1,272 +1,219 @@
-// ---- ÉTAT GLOBAL VÉHICULES ----
-let vehicules = [];
-let currentVehicleId = parseInt(localStorage.getItem('fuellog_vehicule')) || null;
-let entretienTypes = [];
+/* =========================================================================
+   FuelLog : ses sections dans la page Paramètres commune.
+
+   /parametres est dessinée par le hub (Apparence, Mon compte, Mes données,
+   Claude, Mise à jour…). FuelLog y ajoute les siennes, déclarées dans
+   panel/passerelle.py et dessinées ici avec Commun.section(id, dessiner) :
+   saisie, vehicules, types, exports. Tout est propre à chaque compte et
+   s'enregistre dès que ça change. Seul script de cette page avec api.js et
+   vehicules.js : rien ici ne dépend des écrans (app.js…).
+   ========================================================================= */
+const bulleAide = (t, d) => `<button type="button" class="q" data-t="${escapeHtml(t)}" data-d="${escapeHtml(d)}" aria-label="Aide">?</button>`;
+
+/* Remplit une section ; en cas de panne, une phrase à la place d'un écran vide. */
+function sectionFuelLog(id, dessiner) {
+  Commun.section(id, async (el) => {
+    el.innerHTML = '<div class="sk ln"></div><div class="sk ln t"></div>';
+    try { await dessiner(el); } catch (e) { el.innerHTML = `<p class="statut err">${escapeHtml(e.message)}</p>`; }
+  });
+}
+
+// ---- SAISIE D'UN PLEIN ----
+sectionFuelLog('saisie', async (el) => {
+  el.innerHTML = `<div class="reg-sec"><div class="lbl-mono">Carburant proposé</div>
+    <div class="seg fl-seg-carbu" role="group" aria-label="Carburant proposé">
+      ${CONTEXTE.carburants.map(c => `<button type="button" data-v="${c}">${c}</button>`).join('')}
+    </div></div>`;
+  const allumer = (v) => el.querySelectorAll('[data-v]').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === v);
+    b.setAttribute('aria-pressed', b.dataset.v === v);
+  });
+  allumer(CONTEXTE.carburant);
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-v]');
+    if (!b || b.dataset.v === CONTEXTE.carburant) return;
+    allumer(b.dataset.v);
+    try {
+      const r = await saveReglages({ carburant: b.dataset.v });
+      if (r.error) throw new Error(r.error);
+      CONTEXTE.carburant = b.dataset.v;
+      toast('Enregistré');
+    } catch (err) { allumer(CONTEXTE.carburant); toast(err.message, true); }
+  });
+});
+
+// ---- MES VÉHICULES ----
 let editVehiculeId = null;
 
-async function loadVehicules() {
-  vehicules = await getVehicules();
-  // Si aucun véhicule courant valide, prendre le premier
-  if (!currentVehicleId || !vehicules.some(v => v.id === currentVehicleId)) {
-    currentVehicleId = vehicules.length ? vehicules[0].id : null;
-    if (currentVehicleId) localStorage.setItem('fuellog_vehicule', currentVehicleId);
-  }
-  renderVehiculeSelect();
-}
-
-function renderVehiculeSelect() {
-  const sel = document.getElementById('vehicule-select');
-  if (!sel) return;
-  sel.innerHTML = vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('');
-}
-
-async function switchVehicle(id) {
-  currentVehicleId = parseInt(id);
-  localStorage.setItem('fuellog_vehicule', currentVehicleId);
-  await loadData();
-  const estimTab = document.getElementById('tab-estimation');
-  if (estimTab && estimTab.classList.contains('active')) initEstimation();
-  toast('Véhicule : ' + (vehicules.find(v => v.id === currentVehicleId)?.nom || ''));
-}
-
-// ---- TYPES D'ENTRETIEN ----
-async function loadTypes() {
-  entretienTypes = await getTypes();
-  return entretienTypes;
-}
-
-// ---- PAGE PARAMÈTRES ----
-async function initParametres() {
-  await loadVehicules();
-  await loadTypes();
-  renderParametres();
-  // Version / mise à jour / compte : gérés par la base (/parametres, /reglages).
-}
-
-let compteEnabled = false;
-async function renderCompte() {
-  try {
-    const s = await getAuthState();
-    compteEnabled = !!s.enabled;
-  } catch (e) { compteEnabled = false; }
-  document.getElementById('compte-state').textContent = compteEnabled
-    ? 'Protection activée — un mot de passe est demandé à la connexion.'
-    : 'Panel ouvert — aucun mot de passe (protégé par Cloudflare Access / réseau).';
-  document.getElementById('compte-pass-label').textContent = compteEnabled ? 'Changer le mot de passe' : 'Définir un mot de passe';
-  document.getElementById('compte-cur-row').style.display = compteEnabled ? '' : 'none';
-  document.getElementById('btn-disable').style.display = compteEnabled ? '' : 'none';
-  document.getElementById('btn-logout').style.display = compteEnabled ? '' : 'none';
-}
-
-async function enregistrerMotDePasse() {
-  const cur = document.getElementById('cur-pass').value;
-  const nw = document.getElementById('new-pass').value;
-  if (!nw || nw.length < 6) { toast('Mot de passe : 6 caractères minimum.', true); return; }
-  const r = await setPasswordApi(cur, nw);
-  if (r && r.error) { toast(r.error, true); return; }
-  document.getElementById('cur-pass').value = '';
-  document.getElementById('new-pass').value = '';
-  toast(compteEnabled ? 'Mot de passe modifié ✓' : 'Protection activée ✓');
-  renderCompte();
-}
-
-async function desactiverProtection() {
-  const cur = prompt('Mot de passe actuel pour désactiver la protection :');
-  if (cur === null) return;
-  const r = await disableProtection(cur);
-  if (r && r.error) { toast(r.error, true); return; }
-  toast('Protection désactivée — panel ouvert.');
-  renderCompte();
-}
-
-function renderParametres() {
-  // Véhicules
-  const vl = document.getElementById('param-vehicules');
+function renderVehicules() {
+  const vl = $id('param-vehicules');
+  if (!vl) return;
+  if (!vehicules.length) { vl.innerHTML = `<div class="vide">${ic('car')}<b>Aucun véhicule</b><span>Ajoute ta première voiture.</span></div>`; return; }
   vl.innerHTML = vehicules.map(v => {
     const sub = [[v.marque, v.modele].filter(Boolean).join(' '), v.immatriculation, v.annee].filter(Boolean).join(' · ');
-    return `<div class="param-item">
-      <div class="param-item-main">
-        <div class="param-item-nom">${escapeHtml(v.nom)}${v.id === currentVehicleId ? ' <span class="param-actif">actif</span>' : ''}</div>
-        ${sub ? `<div class="param-item-sub">${escapeHtml(sub)}</div>` : ''}
-      </div>
-      <div class="param-item-actions">
-        <button onclick="ouvrirEditVehicule(${v.id})" aria-label="Modifier">${svgIcon('pencil')}</button>
-        <button onclick="supprimerVehicule(${v.id})" aria-label="Supprimer">${svgIcon('trash')}</button>
-      </div>
+    return `<div class="li">
+      <span class="li-ic${v.id === currentVehicleId ? ' acc' : ''}">${ic('car')}</span>
+      <span class="tx">${escapeHtml(v.nom)}${v.id === currentVehicleId ? ' <span class="fl-tag acc">affiché</span>' : ''}<small>${escapeHtml(sub || 'Aucun détail')}</small></span>
+      <button type="button" class="btn ico gh" data-modif-vehicule="${v.id}" aria-label="Modifier ${escapeHtml(v.nom)}">${ic('edit', 's18')}</button>
+      <button type="button" class="btn ico gh dn" data-suppr-vehicule="${v.id}" aria-label="Supprimer ${escapeHtml(v.nom)}">${ic('trash', 's18')}</button>
     </div>`;
   }).join('');
-
-  // Types d'entretien
-  const tl = document.getElementById('param-types');
-  tl.innerHTML = entretienTypes.map(t => `<div class="param-chip">${escapeHtml(t.nom)}<button onclick="supprimerType(${t.id})">×</button></div>`).join('')
-    || '<div class="param-empty">Aucun type. Ajoute-en un.</div>';
 }
 
-// ---- CRUD VÉHICULES ----
-function ouvrirNouveauVehicule() {
-  editVehiculeId = null;
-  document.getElementById('veh-modal-title').textContent = 'Nouveau véhicule';
-  ['veh-nom', 'veh-marque', 'veh-modele', 'veh-immat', 'veh-annee'].forEach(id => document.getElementById(id).value = '');
-  document.getElementById('modal-vehicule').classList.add('open');
-}
-
-function ouvrirEditVehicule(id) {
-  const v = vehicules.find(x => x.id === id);
-  if (!v) return;
-  editVehiculeId = id;
-  document.getElementById('veh-modal-title').textContent = 'Modifier le véhicule';
-  document.getElementById('veh-nom').value = v.nom || '';
-  document.getElementById('veh-marque').value = v.marque || '';
-  document.getElementById('veh-modele').value = v.modele || '';
-  document.getElementById('veh-immat').value = v.immatriculation || '';
-  document.getElementById('veh-annee').value = v.annee || '';
-  document.getElementById('modal-vehicule').classList.add('open');
-}
-
-function closeVehiculeModal(ev) {
-  if (ev && ev.target !== document.getElementById('modal-vehicule')) return;
-  document.getElementById('modal-vehicule').classList.remove('open');
-  editVehiculeId = null;
+function ouvrirVehicule(id) {
+  const v = id ? vehicules.find(x => x.id === id) : null;
+  editVehiculeId = v ? v.id : null;
+  ouvrirFeuille('tpl-vehicule', v ? 'Modifier le véhicule' : 'Nouveau véhicule', { surFermer: () => { editVehiculeId = null; } });
+  if (v) {
+    $id('veh-nom').value = v.nom || '';
+    $id('veh-marque').value = v.marque || '';
+    $id('veh-modele').value = v.modele || '';
+    $id('veh-immat').value = v.immatriculation || '';
+    $id('veh-annee').value = v.annee || '';
+  }
+  $id('btn-valider-vehicule').addEventListener('click', (e) => Encre.occupe(e.currentTarget, validerVehicule));
 }
 
 async function validerVehicule() {
-  const nom = document.getElementById('veh-nom').value.trim();
+  const nom = $id('veh-nom').value.trim();
   if (!nom) { toast('Donne un nom au véhicule.', true); return; }
   const v = {
     nom,
-    marque: document.getElementById('veh-marque').value.trim(),
-    modele: document.getElementById('veh-modele').value.trim(),
-    immatriculation: document.getElementById('veh-immat').value.trim(),
-    annee: parseInt(document.getElementById('veh-annee').value) || null
+    marque: $id('veh-marque').value.trim(),
+    modele: $id('veh-modele').value.trim(),
+    immatriculation: $id('veh-immat').value.trim(),
+    annee: parseInt($id('veh-annee').value) || null,
   };
-  if (editVehiculeId) await updateVehicule(editVehiculeId, v);
-  else {
+  if (editVehiculeId) {
+    const r = await updateVehicule(editVehiculeId, v);
+    if (r && r.error) { toast(r.error, true); return; }
+  } else {
     const r = await addVehicule(v);
+    if (r && r.error) { toast(r.error, true); return; }
     currentVehicleId = r.id;
-    localStorage.setItem('fuellog_vehicule', currentVehicleId);
+    memoVehicule(currentVehicleId);
   }
-  document.getElementById('modal-vehicule').classList.remove('open');
-  editVehiculeId = null;
+  await fermerFeuille();
   await loadVehicules();
-  renderParametres();
-  await loadData();
-  toast('Véhicule enregistré ✓');
+  renderVehicules();
+  toast('Véhicule enregistré');
 }
 
 async function supprimerVehicule(id) {
   if (vehicules.length <= 1) { toast('Tu dois garder au moins un véhicule.', true); return; }
   const v = vehicules.find(x => x.id === id);
-  if (!confirm(`Supprimer "${v?.nom}" ?\nSes pleins et entretiens seront rattachés à un autre véhicule (rien n'est perdu).`)) return;
+  const ok = await Encre.confirmer(`Ses pleins et ses entretiens seront rattachés à un autre véhicule : rien n'est perdu.`,
+    { titre: `Supprimer « ${v ? v.nom : ''} » ?`, ok: 'Supprimer', danger: true });
+  if (!ok) return;
   const r = await deleteVehicule(id);
-  if (r.error) { toast(r.error, true); return; }
-  if (currentVehicleId === id) { currentVehicleId = null; localStorage.removeItem('fuellog_vehicule'); }
+  if (r && r.error) { toast(r.error, true); return; }
+  if (currentVehicleId === id) { currentVehicleId = null; memoVehicule(null); }
   await loadVehicules();
-  renderParametres();
-  await loadData();
+  renderVehicules();
   toast('Véhicule supprimé');
 }
 
-// ---- EXPORT / SAUVEGARDE / IMPORT ----
-function exporterCSV(type) {
-  const q = currentVehicleId ? '?vehicule=' + currentVehicleId : '';
-  window.open(`/api/donnees/csv/${type}${q}`, '_blank');
-  toast('Export CSV…');
+sectionFuelLog('vehicules', async (el) => {
+  await loadVehicules();
+  el.innerHTML = `<div class="liste-r" id="param-vehicules"></div>
+    <div class="ligne fl-sous"><button type="button" class="btn pri" data-nouveau-vehicule>${ic('plus', 's18')}Ajouter un véhicule</button></div>`;
+  renderVehicules();
+  el.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-modif-vehicule]');
+    const s = e.target.closest('[data-suppr-vehicule]');
+    if (e.target.closest('[data-nouveau-vehicule]')) ouvrirVehicule(null);
+    else if (m) ouvrirVehicule(Number(m.dataset.modifVehicule));
+    else if (s) supprimerVehicule(Number(s.dataset.supprVehicule));
+  });
+});
+
+// ---- TYPES D'ENTRETIEN ----
+function renderTypes() {
+  const tl = $id('param-types');
+  if (!tl) return;
+  tl.innerHTML = entretienTypes.map(t => `<span class="chip on fl-type">${escapeHtml(t.nom)}<button type="button" data-suppr-type="${t.id}" aria-label="Retirer ${escapeHtml(t.nom)}">${ic('x', 's16')}</button></span>`).join('')
+    || '<span class="muted">Aucun type. Ajoute-en un.</span>';
 }
 
-function exporterBackup() {
-  window.open('/api/donnees/backup', '_blank');
-  toast('Téléchargement de la sauvegarde…');
-}
-
-function declencherImport() {
-  if (!confirm('Restaurer une sauvegarde REMPLACE toutes les données actuelles (véhicules, pleins, entretiens, favoris).\n\nContinuer ?')) return;
-  document.getElementById('import-file-input').click();
-}
-
-async function importerBackup(input) {
-  const file = input.files[0];
-  input.value = '';
-  if (!file) return;
-  toast('Lecture du fichier…');
-  try {
-    const text = await file.text();
-    const obj = JSON.parse(text);
-    const r = await importBackup(obj);
-    if (r.error) { toast(r.error, true); return; }
-    // Repartir proprement sur le premier véhicule restauré
-    currentVehicleId = null;
-    localStorage.removeItem('fuellog_vehicule');
-    await loadVehicules();
-    await loadTypes();
-    await loadData();
-    renderParametres();
-    toast(`Restauré : ${r.vehicules} véhicule(s), ${r.pleins} plein(s) ✓`);
-  } catch (e) {
-    toast('Fichier invalide ou illisible.', true);
-  }
-}
-
-// ---- MISE À JOUR ----
-async function renderVersion() {
-  const el = document.getElementById('param-version');
-  const btn = document.getElementById('btn-update');
-  if (!el) return;
-  try {
-    const v = await getVersion();
-    let txt = v.commit ? `Version ${v.commit}` : 'Version inconnue';
-    if (v.branch) txt += ` · ${v.branch}`;
-    if (v.date) txt += ` · ${v.date}`;
-    el.textContent = txt;
-    if (btn) btn.style.display = v.updateEnabled ? '' : 'none';
-    if (!v.updateEnabled && el) el.textContent += ' · (mise à jour auto désactivée)';
-  } catch (e) { el.textContent = 'Version indisponible'; }
-}
-
-function seDeconnecter() {
-  if (!confirm('Se déconnecter du panel ?')) return;
-  window.location.href = '/logout';
-}
-
-async function voirJournalUpdate() {
-  const box = document.getElementById('update-log-box');
-  box.style.display = 'block';
-  box.textContent = 'Chargement…';
-  try {
-    const r = await getUpdateLog();
-    box.textContent = r.log || '(vide)';
-  } catch (e) { box.textContent = 'Impossible de lire le journal.'; }
-}
-
-async function mettreAJour() {
-  if (!confirm("Lancer la mise à jour ? L'application va se recharger dans ~30 secondes.")) return;
-  const btn = document.getElementById('btn-update');
-  btn.disabled = true; btn.textContent = 'Mise à jour en cours…';
-  try {
-    const r = await launchUpdate();
-    if (r.error) { toast(r.error, true); btn.disabled = false; btn.textContent = "Mettre à jour l'application"; return; }
-    toast(r.message || 'Mise à jour lancée…');
-    setTimeout(() => location.reload(), 30000);
-  } catch (e) {
-    toast('Erreur au lancement de la mise à jour.', true);
-    btn.disabled = false; btn.textContent = "Mettre à jour l'application";
-  }
-}
-
-// ---- CRUD TYPES ----
-async function ajouterType() {
-  const input = document.getElementById('param-type-input');
+async function ajouterType(e) {
+  e.preventDefault();
+  const input = $id('param-type-input');
   const nom = input.value.trim();
   if (!nom) return;
   const r = await addType(nom);
-  if (r.error) { toast(r.error, true); return; }
+  if (r && r.error) { toast(r.error, true); return; }
   input.value = '';
   await loadTypes();
-  renderParametres();
-  toast('Type ajouté ✓');
+  renderTypes();
+  toast('Type ajouté');
 }
 
 async function supprimerType(id) {
+  const t = entretienTypes.find(x => x.id === id);
   await deleteType(id);
   await loadTypes();
-  renderParametres();
+  renderTypes();
+  if (t) Encre.toast(`« ${t.nom} » retiré`, { annuler: async () => { await addType(t.nom); await loadTypes(); renderTypes(); } });
+}
+
+sectionFuelLog('types', async (el) => {
+  await loadTypes();
+  el.innerHTML = `<div class="chips fl-chips-l" id="param-types"></div>
+    <form class="ligne fl-cherche fl-sous">
+      <input class="input" type="text" id="param-type-input" placeholder="Ex. : Vidange, Distribution…" aria-label="Nouveau type d'entretien">
+      <button type="submit" class="btn">${ic('plus', 's18')}Ajouter</button>
+    </form>`;
+  renderTypes();
+  el.querySelector('form').addEventListener('submit', ajouterType);
+  el.addEventListener('click', (e) => {
+    const s = e.target.closest('[data-suppr-type]');
+    if (s) supprimerType(Number(s.dataset.supprType));
+  });
+});
+
+// ---- EXPORTS ----
+/* Les admins ont « Mes données » pour tout remettre ; les autres personnes le font ici, dans leur compte. */
+sectionFuelLog('exports', async (el) => {
+  if (!vehicules.length) await loadVehicules();
+  const ligne = (titre, aide, bouton) => `<div class="reg-l"><div class="tx"><b>${titre} ${bulleAide(titre, aide)}</b></div>${bouton}</div>`;
+  const lien = (attribut) => `<a class="btn sm" download ${attribut}>${ic('download', 's16')}Télécharger</a>`;
+  el.innerHTML = `<div class="reg-sec fl-exp-veh"><label class="lbl" for="exp-vehicule">Véhicule</label>
+      <select class="select" id="exp-vehicule">${vehicules.map(v => `<option value="${v.id}"${v.id === currentVehicleId ? ' selected' : ''}>${escapeHtml(v.nom)}</option>`).join('')}</select></div>
+    ${ligne('Pleins en CSV', 'Un tableau avec tous les pleins du véhicule choisi.', lien('data-csv="pleins"'))}
+    ${ligne('Entretiens en CSV', 'Un tableau avec toutes les interventions du véhicule choisi.', lien('data-csv="entretiens"'))}
+    ${ligne('Tout mon FuelLog', 'Un seul fichier avec tous tes véhicules, pleins, entretiens, favoris et factures.', lien('href="/api/donnees/backup"'))}
+    ${CONTEXTE.admin ? '' : ligne('Restaurer', 'Remplace toutes tes données par celles d’un fichier « Tout mon FuelLog ». Un aperçu s’affiche avant.', `<button type="button" class="btn sm dn" data-restaurer>${ic('upload', 's16')}Choisir…</button>`)}`;
+  const choix = $id('exp-vehicule');
+  const viser = () => el.querySelectorAll('[data-csv]').forEach(a => {
+    a.href = `/api/donnees/csv/${a.dataset.csv}?vehicule=${choix.value}`;
+  });
+  viser();
+  choix.addEventListener('change', viser);
+  const restaurer = el.querySelector('[data-restaurer]');
+  if (restaurer) restaurer.addEventListener('click', choisirSauvegarde);
+});
+
+function choisirSauvegarde() {
+  const entree = document.createElement('input');
+  entree.type = 'file';
+  entree.accept = 'application/json,.json';
+  entree.addEventListener('change', () => restaurerSauvegarde(entree.files[0]));
+  entree.click();
+}
+
+async function restaurerSauvegarde(fichier) {
+  if (!fichier) return;
+  let donnees;
+  try { donnees = JSON.parse(await fichier.text()); } catch (e) { toast('Ce fichier n’est pas une sauvegarde FuelLog lisible.', true); return; }
+  try {
+    const apercu = await importBackup({ donnees, confirmer: false });
+    if (apercu.error) throw new Error(apercu.error);
+    const ok = await Encre.confirmer(apercu.message, { titre: 'Restaurer', ok: 'Restaurer', danger: true, detail: 'Une sauvegarde de l’état actuel est faite d’abord.' });
+    if (!ok) return;
+    const r = await importBackup({ donnees, confirmer: true });
+    if (r.error) throw new Error(r.error);
+    toast(r.message);
+    memoVehicule(null);
+    setTimeout(() => location.reload(), 1500);
+  } catch (e) { toast(e.message, true); }
 }

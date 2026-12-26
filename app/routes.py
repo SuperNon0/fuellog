@@ -1,299 +1,106 @@
-"""FuelLog — écrans et API métier (surcouche). Réutilise la base sans la modifier.
+"""FuelLog : écrans et API métier.
 
-- Auth : `login_required` (pages) + garde 401 JSON pour /api/* (comme la base).
-- DB   : `panel.db.get_db()` (SQLite partagé). Cloisonnement par `compte_id`.
-- Thème/layout : templates qui étendent `base.html`.
+- Identité : panel.comptes (le kit de la Passerelle, compte retrouvé par e-mail).
+  `compte_requis` sur chaque page et chaque API.
+- Base et calculs : app/metier.py, partagé avec Claude (app/outils.py).
+- Pages : fuellog.html (tous les écrans, un par ancre) et parametres.html (page commune).
 """
 
 from __future__ import annotations
 
-import functools
 import io
 import json
 import os
 import time
 import uuid
 
-from flask import (Blueprint, current_app, jsonify, redirect, render_template,
-                   request, send_from_directory, url_for)
+from flask import (Blueprint, abort, jsonify, render_template,
+                   request, send_from_directory)
 
-from panel.auth import (cf_diagnostic, current_compte, get_compte,
-                        is_super_admin, local_login_enabled, login_required)
+from panel.comptes import compte_courant, compte_requis
 from panel.db import get_db
-from panel.settings import cf_config, get_setting, normalize_team, set_setting
+
+from . import donnees, metier
+from .metier import CARBURANTS, EXTENSIONS, ensure_seed, one, rows, uploads_dir
 
 bp = Blueprint("app", __name__, static_folder="static",
                static_url_path="/app-static", template_folder="templates")
 
-ALLOWED_MIME = {"image/jpeg", "image/png", "application/pdf"}
-GOV_URL = ("https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/"
-           "prix-des-carburants-en-france-flux-instantane-v2/records")
-
-
-# ─────────────────────────── utilitaires ────────────────────────────────────
-def uploads_dir() -> str:
-    d = os.path.join(os.path.dirname(current_app.config["DATABASE_PATH"]), "uploads")
-    os.makedirs(d, exist_ok=True)
-    return d
+# Les API sont réservées aux personnes connectées par la passerelle (compte actif).
+api_login_required = compte_requis
 
 
 def cid() -> int:
-    return current_compte()["id"]
+    return compte_courant()["id"]
 
 
-def api_login_required(view):
-    @functools.wraps(view)
-    def wrapped(*args, **kwargs):
-        c = current_compte()
-        if c is None or c["etat"] != "actif":
-            return jsonify({"error": "Non authentifié"}), 401
-        return view(*args, **kwargs)
-    return wrapped
+# ─────────────────────────── pages ──────────────────────────────────────────
+def contexte_page() -> dict:
+    """Ce que les scripts des deux pages ont besoin de savoir."""
+    return {"carburant": metier.carburant_du_compte(cid()), "carburants": CARBURANTS,
+            "admin": compte_courant()["admin"]}
 
 
-def rows(sql, params=()):
-    return [dict(r) for r in get_db().execute(sql, params).fetchall()]
-
-
-def one(sql, params=()):
-    r = get_db().execute(sql, params).fetchone()
-    return dict(r) if r else None
-
-
-def ensure_seed(compte_id: int) -> None:
-    """Amorce par compte : un véhicule par défaut + les types d'entretien."""
-    db = get_db()
-    n = db.execute("SELECT COUNT(*) FROM vehicules WHERE compte_id=?", (compte_id,)).fetchone()[0]
-    if n == 0:
-        db.execute("INSERT INTO vehicules (compte_id,nom,marque,modele,immatriculation,annee,created_at) "
-                   "VALUES (?,?,?,?,?,?,?)", (compte_id, "Ma voiture", "", "", "", None,
-                                             time.strftime("%Y-%m-%dT%H:%M:%S")))
-        vid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-        db.execute("UPDATE pleins SET vehicule_id=? WHERE compte_id=? AND vehicule_id IS NULL", (vid, compte_id))
-        db.execute("UPDATE entretiens SET vehicule_id=? WHERE compte_id=? AND vehicule_id IS NULL", (vid, compte_id))
-    t = db.execute("SELECT COUNT(*) FROM types_entretien WHERE compte_id=?", (compte_id,)).fetchone()[0]
-    if t == 0:
-        for nom in ("Entretien", "Changement d'huile", "Pneus", "Freins", "Révision", "Contrôle technique"):
-            db.execute("INSERT OR IGNORE INTO types_entretien (compte_id,nom) VALUES (?,?)", (compte_id, nom))
-    db.commit()
-
-
-def prix_valide(v):
-    try:
-        v = float(v)
-        return round(v * 1000) / 1000 if 0.5 < v < 5 else None
-    except (TypeError, ValueError):
-        return None
-
-
-# ─────────────────────────── réglages app ───────────────────────────────────
-@bp.app_context_processor
-def _reglages_ctx():
-    return {"app_carburant": get_setting("app_carburant", "E10")}
-
-
-# ─────────────────────────── écran principal ────────────────────────────────
 @bp.route("/")
-@login_required
+@compte_requis
 def dashboard():
     ensure_seed(cid())
-    # Bloc « Accès & sécurité » (onglet Gestion) : réservé au super-admin.
-    secu = is_super_admin()
-    cf = cf_diag = None
-    has_password = allow_local = False
-    if secu:
-        cf = cf_config()
-        cf_diag = cf_diagnostic()
-        has_password = bool(get_setting("admin_mdp_hash"))
-        allow_local = local_login_enabled()
-    return render_template("dashboard.html", compte=current_compte(),
-                           secu=secu, cf=cf, cf_diag=cf_diag,
-                           has_password=has_password, allow_local=allow_local)
+    return render_template("fuellog.html", contexte=contexte_page())
+
+
+@bp.route("/parametres")
+@compte_requis
+def parametres():
+    ensure_seed(cid())
+    return render_template("parametres.html", contexte=contexte_page())
 
 
 @bp.route("/uploads/<path:filename>")
-@login_required
+@compte_requis
 def uploads(filename):
+    # Seulement les factures des entretiens du compte.
+    if not one("SELECT ef.id FROM entretien_fichiers ef JOIN entretiens e ON e.id = ef.entretien_id "
+               "WHERE ef.filename = ? AND e.compte_id = ?", (filename, cid())):
+        abort(404)
     return send_from_directory(uploads_dir(), filename)
 
 
-@bp.route("/reglages/enregistrer", methods=["POST"])
-@login_required
+# ─────────────────────────── réglages ───────────────────────────────────────
+@bp.route("/api/reglages", methods=["GET"])
+@compte_requis
+def reglages_lire():
+    return jsonify({"carburant": metier.carburant_du_compte(cid())})
+
+
+@bp.route("/api/reglages", methods=["PUT"])
+@compte_requis
 def reglages_enregistrer():
-    set_setting("app_carburant", (request.form.get("app_carburant") or "E10").strip())
-    from flask import flash
-    flash("Réglage enregistré.", "success")
-    return redirect(url_for("app.dashboard"))
-
-
-# ─────────────────────────── ACCÈS & SÉCURITÉ ───────────────────────────────
-# Écran natif « Accès & sécurité » (onglet Gestion) : configuration Cloudflare
-# Access + mot de passe local. On RÉUTILISE le noyau testé (panel.auth) — jamais
-# on ne réécrit la vérification JWT ni le hachage. La config et le mot de passe
-# (hashé) sont stockés dans app_settings (panel.settings).
-
-def _secu_gate():
-    """Réservé au super-admin (mono-utilisateur authentifié)."""
-    if not is_super_admin():
-        return "Réservé au super-admin.", 403
-    return None
-
-
-@bp.route("/api/secu/cf-test", methods=["POST"])
-@api_login_required
-def cf_test():
-    """Bouton « Tester » : diagnostic en direct des valeurs saisies (sans enregistrer).
-
-    Chemin distinct de la route base `/api/cf-test` (accounts.cf_test) pour éviter
-    toute collision d'URL ; la logique s'appuie sur le même noyau `cf_diagnostic`.
-    """
-    err = _secu_gate()
-    if err:
-        return jsonify({"error": err[0]}), err[1]
     d = request.get_json(silent=True) or {}
-    team = normalize_team(d.get("team", ""))
-    aud = (d.get("aud", "") or "").strip()
-    return jsonify(cf_diagnostic(team=team, aud=aud))
-
-
-@bp.route("/reglages/cloudflare", methods=["POST"])
-@login_required
-def reglages_cloudflare():
-    """Enregistre la config Cloudflare (équipe/AUD/vérif) dans le store (app_settings)."""
-    from flask import flash
-    if not is_super_admin():
-        flash("Réservé au super-admin.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    set_setting("cf_team", normalize_team(request.form.get("team", "")))
-    set_setting("cf_aud", (request.form.get("aud", "") or "").strip())
-    set_setting("cf_verify", "1" if request.form.get("verify") else "0")
-    # Accès local (case à cocher du même formulaire) : décoché = entrée Cloudflare
-    # uniquement. On enregistre l'état ; le secours reste récupérable côté serveur
-    # (python manage.py local_login on) pour éviter tout verrouillage définitif.
-    set_setting("allow_local", "1" if request.form.get("allow_local") else "0")
-    flash("Configuration Cloudflare enregistrée.", "success")
-    return redirect(url_for("app.dashboard") + "#gestion")
-
-
-@bp.route("/reglages/mot-de-passe", methods=["POST"])
-@login_required
-def reglages_mot_de_passe():
-    """Change le mot de passe local (secours LAN), hashé dans le store (app_settings)."""
-    from flask import flash
-    from werkzeug.security import check_password_hash, generate_password_hash
-    if not is_super_admin():
-        flash("Réservé au super-admin.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    actuel = request.form.get("actuel", "")
-    nouveau = request.form.get("nouveau", "")
-    confirme = request.form.get("confirme", "")
-    courant = get_setting("admin_mdp_hash")
-    if courant and not check_password_hash(courant, actuel):
-        flash("Mot de passe actuel incorrect.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    if len(nouveau) < 8:
-        flash("Le nouveau mot de passe doit faire au moins 8 caractères.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    if nouveau != confirme:
-        flash("La confirmation ne correspond pas.", "error")
-        return redirect(url_for("app.dashboard") + "#gestion")
-    set_setting("admin_mdp_hash", generate_password_hash(nouveau))
-    flash("Mot de passe mis à jour.", "success")
-    return redirect(url_for("app.dashboard") + "#gestion")
-
-
-# ─────────────────────────── MISE À JOUR ────────────────────────────────────
-UPDATE_BRANCH = "main"  # branche de référence tirée par le bouton « Mettre à jour »
-
-
-@bp.route("/api/maj", methods=["POST"])
-@api_login_required
-def maj():
-    """Met à jour l'app depuis origin/<UPDATE_BRANCH>, réinstalle les deps, recharge.
-
-    Tourne sous l'utilisateur du service (qui possède le dépôt) → git/pip sans
-    sudo ; le rechargement se fait par SIGHUP au master gunicorn (pas de sudo)."""
-    import os
-    import signal
-    import subprocess
-    if not is_super_admin():
-        return jsonify({"error": "Réservé au super-admin."}), 403
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if not os.path.isdir(os.path.join(root, ".git")):
-        return jsonify({"ok": False, "error": f"{root} n'est pas un dépôt git."}), 400
-
-    def run(cmd, t=180):
-        try:
-            p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=t,
-                               env={"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/local/bin"})
-            return {"code": p.returncode, "out": p.stdout, "err": p.stderr}
-        except Exception as exc:
-            return {"code": -1, "out": "", "err": str(exc)}
-
-    # On tire la branche de référence puis on aligne le dépôt sur FETCH_HEAD
-    # (robuste même si le clone ne suit pas encore origin/<branch>).
-    fetch = run(["git", "fetch", "origin", UPDATE_BRANCH], 120)
-    reset = run(["git", "reset", "--hard", "FETCH_HEAD"], 60)
-    venv_pip = os.path.join(root, ".venv", "bin", "pip")
-    pip = run([venv_pip, "install", "-q", "-r", os.path.join(root, "requirements.txt")], 240) \
-        if (reset["code"] == 0 and os.path.exists(venv_pip)) else None
-    ok = fetch["code"] == 0 and reset["code"] == 0 and (pip is None or pip["code"] == 0)
-
-    reloaded = False
-    if ok:
-        ppid = os.getppid()
-        try:
-            with open(f"/proc/{ppid}/cmdline", "rb") as f:
-                if "gunicorn" in f.read().decode("utf-8", "replace"):
-                    os.kill(ppid, signal.SIGHUP)
-                    reloaded = True
-        except OSError:
-            pass
-    return jsonify({"ok": ok, "branch": UPDATE_BRANCH, "fetch": fetch, "reset": reset,
-                    "pip": pip, "reloaded": reloaded})
+    carb = str(d.get("carburant") or "")
+    if carb not in CARBURANTS:
+        return jsonify({"error": "Carburant inconnu."}), 400
+    metier.regler_carburant(cid(), carb)
+    return jsonify({"ok": True, "carburant": carb})
 
 
 # ─────────────────────────── PLEINS ─────────────────────────────────────────
-PLEIN_COLS = ("date", "type", "kmDepart", "kmTotal", "estimPlein", "estimRestante",
-              "total", "litres", "prixL", "station", "vehicule_id", "estPlein")
-
-
 @bp.route("/api/pleins")
 @api_login_required
 def pleins_list():
-    ensure_seed(cid())
-    veh = request.args.get("vehicule")
-    if veh:
-        return jsonify(rows("SELECT * FROM pleins WHERE compte_id=? AND vehicule_id=? ORDER BY date ASC, id ASC",
-                            (cid(), veh)))
-    return jsonify(rows("SELECT * FROM pleins WHERE compte_id=? ORDER BY date ASC, id ASC", (cid(),)))
+    return jsonify(metier.pleins(cid(), request.args.get("vehicule")))
 
 
 @bp.route("/api/pleins", methods=["POST"])
 @api_login_required
 def pleins_add():
-    p = request.get_json(silent=True) or {}
-    pid = int(time.time() * 1000)
-    db = get_db()
-    db.execute(
-        "INSERT INTO pleins (id,compte_id,date,type,kmDepart,kmTotal,estimPlein,estimRestante,"
-        "total,litres,prixL,station,vehicule_id,estPlein) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, cid(), p.get("date"), p.get("type"), p.get("kmDepart"), p.get("kmTotal"),
-         p.get("estimPlein"), p.get("estimRestante"), p.get("total", 0), p.get("litres", 0),
-         p.get("prixL", 0), p.get("station", ""), p.get("vehicule_id"),
-         1 if p.get("estPlein", 1) else 0))
-    db.commit()
-    return jsonify({"id": pid})
+    return jsonify({"id": metier.ajouter_plein(cid(), request.get_json(silent=True) or {})})
 
 
 @bp.route("/api/pleins/<pid>", methods=["PATCH"])
 @api_login_required
 def pleins_phase2(pid):
     p = request.get_json(silent=True) or {}
-    db = get_db()
-    db.execute("UPDATE pleins SET kmTotal=?, estimRestante=? WHERE id=? AND compte_id=?",
-               (p.get("kmTotal"), p.get("estimRestante"), pid, cid()))
-    db.commit()
+    metier.completer_plein(cid(), pid, p.get("kmTotal"), p.get("estimRestante"))
     return jsonify({"ok": True})
 
 
@@ -338,8 +145,7 @@ def pleins_delete_all():
 @bp.route("/api/vehicules")
 @api_login_required
 def veh_list():
-    ensure_seed(cid())
-    return jsonify(rows("SELECT * FROM vehicules WHERE compte_id=? ORDER BY id ASC", (cid(),)))
+    return jsonify(metier.vehicules(cid()))
 
 
 @bp.route("/api/vehicules", methods=["POST"])
@@ -389,8 +195,7 @@ def veh_delete(vid):
 @bp.route("/api/types")
 @api_login_required
 def types_list():
-    ensure_seed(cid())
-    return jsonify(rows("SELECT * FROM types_entretien WHERE compte_id=? ORDER BY nom ASC", (cid(),)))
+    return jsonify(metier.types_entretien(cid()))
 
 
 @bp.route("/api/types", methods=["POST"])
@@ -418,21 +223,10 @@ def types_delete(tid):
 
 
 # ─────────────────────────── ENTRETIENS ─────────────────────────────────────
-def _entretien_with_files(e):
-    e["fichiers"] = rows("SELECT id, filename, original_name, mimetype FROM entretien_fichiers WHERE entretien_id=?",
-                         (e["id"],))
-    return e
-
-
 @bp.route("/api/entretiens")
 @api_login_required
 def ent_list():
-    veh = request.args.get("vehicule")
-    if veh:
-        lst = rows("SELECT * FROM entretiens WHERE compte_id=? AND vehicule_id=? ORDER BY date DESC, id DESC", (cid(), veh))
-    else:
-        lst = rows("SELECT * FROM entretiens WHERE compte_id=? ORDER BY date DESC, id DESC", (cid(),))
-    return jsonify([_entretien_with_files(e) for e in lst])
+    return jsonify(metier.entretiens(cid(), request.args.get("vehicule")))
 
 
 @bp.route("/api/entretiens", methods=["POST"])
@@ -441,14 +235,7 @@ def ent_add():
     e = request.get_json(silent=True) or {}
     if not e.get("date"):
         return jsonify({"error": "date requise"}), 400
-    eid = int(time.time() * 1000)
-    db = get_db()
-    db.execute("INSERT INTO entretiens (id,compte_id,vehicule_id,date,km,categorie,commentaire,cout,created_at) "
-               "VALUES (?,?,?,?,?,?,?,?,?)",
-               (eid, cid(), e.get("vehicule_id"), e["date"], e.get("km"), e.get("categorie", ""),
-                e.get("commentaire", ""), e.get("cout", 0), time.strftime("%Y-%m-%dT%H:%M:%S")))
-    db.commit()
-    return jsonify({"id": eid})
+    return jsonify({"id": metier.ajouter_entretien(cid(), e)})
 
 
 @bp.route("/api/entretiens/<eid>", methods=["PUT"])
@@ -487,10 +274,9 @@ def ent_upload(eid):
     db = get_db()
     count = 0
     for f in request.files.getlist("fichiers"):
-        if f.mimetype not in ALLOWED_MIME:
+        if f.mimetype not in EXTENSIONS:
             continue
-        ext = os.path.splitext(f.filename or "")[1].lower()
-        safe = f"{int(time.time()*1000)}-{uuid.uuid4().hex[:8]}{ext}"
+        safe = f"{int(time.time()*1000)}-{uuid.uuid4().hex[:8]}{EXTENSIONS[f.mimetype]}"
         f.save(os.path.join(uploads_dir(), safe))
         db.execute("INSERT INTO entretien_fichiers (entretien_id,filename,original_name,mimetype) VALUES (?,?,?,?)",
                    (eid, safe, f.filename, f.mimetype))
@@ -520,12 +306,7 @@ def ent_file_delete(fid):
 def ent_export_pdf():
     veh = request.args.get("vehicule")
     vehicule = one("SELECT * FROM vehicules WHERE id=? AND compte_id=?", (veh, cid())) if veh else None
-    if veh:
-        ents = rows("SELECT * FROM entretiens WHERE compte_id=? AND vehicule_id=? ORDER BY date ASC, id ASC", (cid(), veh))
-    else:
-        ents = rows("SELECT * FROM entretiens WHERE compte_id=? ORDER BY date ASC, id ASC", (cid(),))
-    for e in ents:
-        _entretien_with_files(e)
+    ents = metier.entretiens(cid(), veh, "ASC")
     pdf_bytes = _build_carnet_pdf(ents, vehicule)
     from flask import Response
     return Response(pdf_bytes, mimetype="application/pdf",
@@ -607,42 +388,16 @@ def _build_carnet_pdf(entretiens, vehicule):
 
 
 # ─────────────────────────── FAVORIS ────────────────────────────────────────
-def _fav(row):
-    row["prix"] = json.loads(row.get("prix_json") or "{}")
-    return row
-
-
 @bp.route("/api/favoris")
 @api_login_required
 def fav_list():
-    return jsonify([_fav(r) for r in rows("SELECT * FROM favoris WHERE compte_id=?", (cid(),))])
+    return jsonify(metier.favoris(cid()))
 
 
 @bp.route("/api/favoris/refresh-prix")
 @api_login_required
 def fav_refresh():
-    favs = rows("SELECT * FROM favoris WHERE compte_id=?", (cid(),))
-    if not favs:
-        return jsonify([])
-    try:
-        import requests
-        ids = ",".join(str(f["id"]).replace("'", "") for f in favs if str(f["id"]).isdigit())
-        r = requests.get(GOV_URL, params={"limit": 100, "where": f"id IN ({ids})"},
-                         headers={"Accept": "application/json"}, timeout=15)
-        db = get_db()
-        for s in (r.json().get("results") or []):
-            prix = {}
-            for key, field in (("Diesel", "gazole_prix"), ("E10", "e10_prix"), ("SP95", "sp95_prix"),
-                               ("SP98", "sp98_prix"), ("E85", "e85_prix")):
-                v = prix_valide(s.get(field))
-                if v is not None:
-                    prix[key] = v
-            db.execute("UPDATE favoris SET prix_json=? WHERE id=? AND compte_id=?",
-                       (json.dumps(prix), str(s.get("id")), cid()))
-        db.commit()
-    except Exception as exc:
-        current_app.logger.warning("refresh-prix: %s", exc)
-    return jsonify([_fav(r) for r in rows("SELECT * FROM favoris WHERE compte_id=?", (cid(),))])
+    return jsonify(metier.rafraichir_favoris(cid()))
 
 
 @bp.route("/api/favoris", methods=["POST"])
@@ -676,43 +431,6 @@ def fav_delete(fid):
 
 
 # ─────────────────────────── STATIONS (proxy API gouv) ──────────────────────
-def _station_from_gov(s, lat, lng):
-    import math
-    geo = s.get("geom") or {}
-    sLat = geo.get("lat") if geo else (int(s["latitude"]) / 100000 if s.get("latitude") else None)
-    sLng = geo.get("lon") if geo else (int(s["longitude"]) / 100000 if s.get("longitude") else None)
-    prix = {}
-    for key, field in (("Diesel", "gazole_prix"), ("E10", "e10_prix"), ("SP95", "sp95_prix"),
-                       ("SP98", "sp98_prix"), ("E85", "e85_prix")):
-        v = prix_valide(s.get(field))
-        if v is not None:
-            prix[key] = v
-    dist = None
-    if sLat and sLng and lat and lng:
-        R = 6371
-        dLat = math.radians(sLat - lat)
-        dLng = math.radians(sLng - lng)
-        a = (math.sin(dLat / 2) ** 2 + math.cos(math.radians(lat)) * math.cos(math.radians(sLat)) * math.sin(dLng / 2) ** 2)
-        dist = round(R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a)) * 10) / 10
-    enseignes = s.get("enseignes")
-    nom = (enseignes[0] if isinstance(enseignes, list) and enseignes else enseignes) or s.get("brand") \
-        or f"Station {s.get('ville', '')}".strip()
-    adresse = ", ".join(x for x in [s.get("adresse"), s.get("cp"), s.get("ville")] if x)
-    return {"id": str(s.get("id")), "nom": nom, "adresse": adresse, "ville": s.get("ville", ""),
-            "lat": sLat, "lng": sLng, "dist": dist, "prix": prix, "maj": "N/A",
-            "services": [], "source": "gouv"}
-
-
-def _haversine_km(lat1, lng1, lat2, lng2):
-    import math
-    R = 6371.0
-    dLat = math.radians(lat2 - lat1)
-    dLng = math.radians(lng2 - lng1)
-    a = (math.sin(dLat / 2) ** 2
-         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dLng / 2) ** 2)
-    return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-
-
 def _osm_fuel_pois(lat, lng, rayon_km):
     """Stations-service depuis OpenStreetMap (Overpass) : vrais noms + positions.
     Gratuit, sans clé. Best-effort : renvoie [] en cas d'indisponibilité."""
@@ -778,7 +496,7 @@ def _enrich_with_osm(stations, lat, lng, rayon):
             chaine = next((c for c in _CHAINES if c in nom_norm), None)
             best, best_d = None, 999.0
             for poi in pois:
-                d = _haversine_km(gov[0], gov[1], poi["lat"], poi["lng"])
+                d = metier.distance_km(gov[0], gov[1], poi["lat"], poi["lng"])
                 pn = _norm(poi.get("nom"))
                 meme_enseigne = bool(chaine and pn and chaine in pn)
                 limite = 0.6 if meme_enseigne else 0.30
@@ -790,7 +508,7 @@ def _enrich_with_osm(stations, lat, lng, rayon):
                 if best.get("nom"):
                     s["nom"] = best["nom"]
                 s["lat"], s["lng"] = best["lat"], best["lng"]
-                s["dist"] = round(_haversine_km(lat, lng, best["lat"], best["lng"]) * 10) / 10
+                s["dist"] = round(metier.distance_km(lat, lng, best["lat"], best["lng"]) * 10) / 10
                 s["source"] = "osm"
     except Exception:
         pass
@@ -806,12 +524,8 @@ def stations():
     if lat is None or lng is None:
         return jsonify({"error": "lat et lng requis"}), 400
     try:
-        import requests
-        where = f"within_distance(geom,GEOM'POINT({lng} {lat})',{rayon}km)"
-        r = requests.get(GOV_URL, params={"limit": 100, "where": where},
-                         headers={"Accept": "application/json"}, timeout=12)
-        data = r.json()
-        stations = [_station_from_gov(s, lat, lng) for s in (data.get("results") or [])]
+        trouvees = metier.demander_gouv(f"within_distance(geom,GEOM'POINT({lng} {lat})',{rayon}km)")
+        stations = [metier.station_gouv(s, lat, lng) for s in trouvees]
         stations = [s for s in stations if s["lat"] and s["lng"] and (s["dist"] or 0) <= rayon]
         stations = _enrich_with_osm(stations, lat, lng, rayon)  # noms + positions OSM (gratuit)
         stations.sort(key=lambda s: s["dist"])
@@ -823,14 +537,11 @@ def stations():
 @bp.route("/api/stations/by-id/<sid>")
 @api_login_required
 def station_by_id(sid):
+    if not sid.isdigit():
+        return jsonify({"station": None})
     try:
-        import requests
-        r = requests.get(GOV_URL, params={"limit": 1, "where": f"id={sid}"},
-                         headers={"Accept": "application/json"}, timeout=12)
-        res = (r.json().get("results") or [])
-        if not res:
-            return jsonify({"station": None})
-        return jsonify({"station": _station_from_gov(res[0], None, None)})
+        res = metier.demander_gouv(f"id={sid}", 1)
+        return jsonify({"station": metier.station_gouv(res[0], None, None) if res else None})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
@@ -884,101 +595,22 @@ def csv_entretiens():
 @bp.route("/api/donnees/backup")
 @api_login_required
 def backup():
-    import base64
+    """L'export de chacun (Paramètres → Exports). Les admins ont aussi celui du kit, dans Mes données."""
     from flask import Response
-    fichiers = []
-    for f in rows("SELECT ef.* FROM entretien_fichiers ef JOIN entretiens e ON e.id=ef.entretien_id WHERE e.compte_id=?", (cid(),)):
-        try:
-            with open(os.path.join(uploads_dir(), f["filename"]), "rb") as fh:
-                f["data"] = base64.b64encode(fh.read()).decode()
-        except OSError:
-            f["data"] = None
-        fichiers.append(f)
-    payload = {
-        "app": "fuellog", "version": 2, "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "vehicules": rows("SELECT * FROM vehicules WHERE compte_id=?", (cid(),)),
-        "types_entretien": rows("SELECT * FROM types_entretien WHERE compte_id=?", (cid(),)),
-        "pleins": rows("SELECT * FROM pleins WHERE compte_id=?", (cid(),)),
-        "entretiens": rows("SELECT * FROM entretiens WHERE compte_id=?", (cid(),)),
-        "favoris": rows("SELECT * FROM favoris WHERE compte_id=?", (cid(),)),
-        "entretien_fichiers": fichiers,
-    }
-    stamp = time.strftime("%Y-%m-%d")
-    return Response(json.dumps(payload), mimetype="application/json; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="fuellog-backup-{stamp}.json"'})
+    return Response(json.dumps(donnees.exporter()), mimetype="application/json; charset=utf-8",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="fuellog-backup-{time.strftime("%Y-%m-%d")}.json"'})
 
 
 @bp.route("/api/donnees/import", methods=["POST"])
 @api_login_required
 def data_import():
-    """Restaure une sauvegarde dans le compte courant (remappe les ids véhicules
-    pour éviter toute collision entre comptes). Accepte les sauvegardes Node."""
-    import base64
-    b = request.get_json(silent=True) or {}
-    if b.get("app") != "fuellog" or not isinstance(b.get("pleins"), list):
-        return jsonify({"error": "Fichier de sauvegarde invalide."}), 400
-    me = cid()
-    db = get_db()
+    """La restauration de chacun, dans son compte : {"donnees": …, "confirmer": false} donne l'aperçu."""
+    corps = request.get_json(silent=True) or {}
+    contenu = corps.get("donnees")
+    if isinstance(contenu, dict) and contenu.get("format") == "fuellog-export/1":
+        contenu = contenu.get("donnees")      # un export fait par « Mes données »
     try:
-        # Purge des données du compte
-        for eid in [r["id"] for r in rows("SELECT id FROM entretiens WHERE compte_id=?", (me,))]:
-            db.execute("DELETE FROM entretien_fichiers WHERE entretien_id=?", (eid,))
-        db.execute("DELETE FROM entretiens WHERE compte_id=?", (me,))
-        db.execute("DELETE FROM pleins WHERE compte_id=?", (me,))
-        db.execute("DELETE FROM favoris WHERE compte_id=?", (me,))
-        db.execute("DELETE FROM types_entretien WHERE compte_id=?", (me,))
-        db.execute("DELETE FROM vehicules WHERE compte_id=?", (me,))
-
-        vmap = {}
-        for v in b.get("vehicules", []):
-            db.execute("INSERT INTO vehicules (compte_id,nom,marque,modele,immatriculation,annee,created_at) "
-                       "VALUES (?,?,?,?,?,?,?)", (me, v.get("nom", "Véhicule"), v.get("marque", ""),
-                                                  v.get("modele", ""), v.get("immatriculation", ""),
-                                                  v.get("annee"), v.get("created_at")))
-            vmap[v.get("id")] = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-        default_v = next(iter(vmap.values()), None)
-
-        for t in b.get("types_entretien", []):
-            db.execute("INSERT OR IGNORE INTO types_entretien (compte_id,nom) VALUES (?,?)", (me, t.get("nom")))
-
-        for p in b.get("pleins", []):
-            db.execute("INSERT INTO pleins (compte_id,vehicule_id,date,type,kmDepart,kmTotal,estimPlein,"
-                       "estimRestante,total,litres,prixL,station,estPlein) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (me, vmap.get(p.get("vehicule_id"), default_v), p.get("date"), p.get("type"),
-                        p.get("kmDepart"), p.get("kmTotal"), p.get("estimPlein"), p.get("estimRestante"),
-                        p.get("total", 0), p.get("litres", 0), p.get("prixL", 0), p.get("station", ""),
-                        1 if p.get("estPlein", 1) else 0))
-
-        emap = {}
-        for e in b.get("entretiens", []):
-            db.execute("INSERT INTO entretiens (compte_id,vehicule_id,date,km,categorie,commentaire,cout,created_at) "
-                       "VALUES (?,?,?,?,?,?,?,?)", (me, vmap.get(e.get("vehicule_id"), default_v), e.get("date"),
-                                                    e.get("km"), e.get("categorie", ""), e.get("commentaire", ""),
-                                                    e.get("cout", 0), e.get("created_at")))
-            emap[e.get("id")] = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-
-        for f in b.get("entretien_fichiers", []):
-            new_eid = emap.get(f.get("entretien_id"))
-            if not new_eid:
-                continue
-            db.execute("INSERT INTO entretien_fichiers (entretien_id,filename,original_name,mimetype) VALUES (?,?,?,?)",
-                       (new_eid, f.get("filename"), f.get("original_name", ""), f.get("mimetype", "")))
-            if f.get("data"):
-                try:
-                    with open(os.path.join(uploads_dir(), f["filename"]), "wb") as fh:
-                        fh.write(base64.b64decode(f["data"]))
-                except OSError:
-                    pass
-
-        for f in b.get("favoris", []):
-            db.execute("INSERT OR REPLACE INTO favoris (id,compte_id,nom,adresse,lat,lng,ville,prix_json) "
-                       "VALUES (?,?,?,?,?,?,?,?)", (str(f.get("id")), me, f.get("nom"), f.get("adresse", ""),
-                                                    f.get("lat"), f.get("lng"), f.get("ville", ""),
-                                                    f.get("prix_json") or "{}"))
-        db.commit()
-        return jsonify({"ok": True, "vehicules": len(b.get("vehicules", [])), "pleins": len(b.get("pleins", [])),
-                        "entretiens": len(b.get("entretiens", []))})
-    except Exception as exc:
-        db.rollback()
-        current_app.logger.exception("import")
-        return jsonify({"error": f"Import échoué : {exc}"}), 500
+        return jsonify({"ok": True, "message": donnees.importer(contenu, corps.get("confirmer") is True)})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400

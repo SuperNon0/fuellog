@@ -1,50 +1,37 @@
-"""Commandes de FuelLog (autonome).
+"""Commandes de FuelLog.
 
-    python manage.py reset_password ["nouveau_mdp"]   # réinitialise le mot de passe admin (hashé en base)
-    python manage.py local_login on|off               # (ré)active / désactive l'accès local (secours anti-verrouillage)
+    python manage.py sauvegarder        # copie la base dans data/sauvegardes/ (à faire avant une mise à jour)
+    python manage.py comptes            # liste les comptes (e-mail, rôle, dernière visite)
 """
 from __future__ import annotations
 
 import os
-import secrets
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 
-def _set(cle: str, valeur: str) -> None:
+def _app():
     from panel import create_app
+    return create_app()
+
+
+def sauvegarder(args: list[str]) -> None:
+    from panel.db import sauvegarder as copie
+    with _app().app_context():
+        chemin = copie(args[0] if args else "manuelle")
+    print(f"✓ Sauvegarde faite : {chemin}")
+
+
+def comptes(args: list[str]) -> None:
     from panel.db import get_db
-    app = create_app()
-    with app.app_context():
-        db = get_db()
-        db.execute(
-            "INSERT INTO app_settings (cle, valeur) VALUES (?, ?) "
-            "ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
-            (cle, valeur),
-        )
-        db.commit()
+    with _app().app_context():
+        for c in get_db().execute("SELECT id, email, nom, role, actif, vu_le FROM comptes ORDER BY id"):
+            print(f"{c['id']:>3}  {c['email']:<35} {c['role']:<7} {'actif' if c['actif'] else 'suspendu':<9} vu le {c['vu_le']}")
 
 
-def reset_password(args: list[str]) -> None:
-    from werkzeug.security import generate_password_hash
-
-    pwd = args[0] if args else secrets.token_urlsafe(12)
-    _set("admin_mdp_hash", generate_password_hash(pwd))
-    print("✓ Mot de passe admin mis à jour (hashé en base).")
-    if not args:
-        print(f"  Nouveau mot de passe : {pwd}   ← note-le !")
-
-
-def local_login(args: list[str]) -> None:
-    """Filet de sécurité : réactiver l'accès local si on s'est bloqué dehors."""
-    on = (args[0].lower() if args else "on") in ("on", "1", "true", "yes")
-    _set("allow_local", "1" if on else "0")
-    print("✓ Accès local " + ("activé" if on else "désactivé") + " (en base).")
-
-
-_COMMANDS = {"reset_password": reset_password, "local_login": local_login}
+_COMMANDS = {"sauvegarder": sauvegarder, "comptes": comptes}
 
 
 def main() -> None:

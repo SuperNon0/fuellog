@@ -11,8 +11,8 @@
 #    bash -c "$(wget -qLO - https://raw.githubusercontent.com/SuperNon0/fuellog/main/proxmox/fuellog-lxc.sh)"
 #
 #  Personnalisation (variables d'environnement, toutes optionnelles) :
-#    CTID=211 HOSTNAME=FuelLog CORES=1 MEMORY=512 DISK=4 PANEL_PORT=8000 \
-#      ADMIN_PASSWORD='monMotDePasse' bash fuellog-lxc.sh
+#    CTID=211 HOSTNAME=FuelLog CORES=1 MEMORY=512 DISK=4 \
+#      EMAIL=ton.email@exemple.fr PASSERELLE_CLE='clé de la Passerelle' bash fuellog-lxc.sh
 # ============================================================================
 set -euo pipefail
 
@@ -24,10 +24,10 @@ SWAP="${SWAP:-512}"
 DISK="${DISK:-4}"                          # Go
 STORAGE="${STORAGE:-local-lvm}"
 BRIDGE="${BRIDGE:-vmbr0}"
-PANEL_PORT="${PANEL_PORT:-8000}"
 REPO_URL="${REPO_URL:-https://github.com/SuperNon0/fuellog.git}"
 BRANCH="${BRANCH:-main}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+PASSERELLE_CLE="${PASSERELLE_CLE:-}"
+EMAIL="${EMAIL:-}"                        # ton e-mail Authentik
 
 YW=$'\033[33m'; GN=$'\033[1;92m'; RD=$'\033[01;31m'; CL=$'\033[m'
 info() { echo -e " ${YW}➤${CL} $1"; }
@@ -60,10 +60,10 @@ sleep 8   # laisser le réseau (DHCP) s'établir
 
 info "Installation de FuelLog dans le conteneur…"
 pct exec "$CTID" -- bash -c "apt-get update -qq && apt-get install -y -qq curl >/dev/null && \
-  BRANCH='$BRANCH' PORT='$PANEL_PORT' REPO_URL='$REPO_URL' ADMIN_PASSWORD='$ADMIN_PASSWORD' \
+  BRANCH='$BRANCH' REPO_URL='$REPO_URL' PASSERELLE_CLE='$PASSERELLE_CLE' EMAIL='$EMAIL' \
   bash <(curl -fsSL https://raw.githubusercontent.com/SuperNon0/fuellog/$BRANCH/install.sh)"
 
 echo ""
-ok "Terminé — voir le résumé (adresse + mot de passe) ci-dessus."
+ok "Terminé : voir le résumé et les étapes ci-dessus."
 echo "   Console : pct enter $CTID    ·    Logs : pct exec $CTID -- journalctl -u fuellog -f"
-echo "   Pense à placer l'accès derrière Cloudflare Access / un VPN pour l'exposer."
+echo "   Le site s'ouvre par la passerelle Authentik (https://fuellog.super-nono.cc), pas en direct."

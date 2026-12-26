@@ -1,9 +1,7 @@
-"""Config de FuelLog (autonome, fondé sur socle-lite). Depuis .env.
+"""Config de FuelLog. Depuis .env.
 
-Contrairement au socle-lite « pur », FuelLog A une base de données : la config
-Cloudflare et le mot de passe local y sont stockés (table app_settings) et
-éditables depuis l'écran « Accès & sécurité ». Les variables ci-dessous ne
-servent que d'amorce au premier lancement (voir panel/db.py).
+La connexion est faite par la passerelle Authentik de super-nono.cc (voir
+passerelle_auth.py et CLAUDE.md) : plus de Cloudflare ni de mot de passe ici.
 """
 from __future__ import annotations
 
@@ -11,40 +9,19 @@ import os
 
 from dotenv import load_dotenv
 
-load_dotenv()
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _bool(name: str, default: bool) -> bool:
-    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
+load_dotenv(os.path.join(ROOT, ".env"))
 
 
 class Config:
-    SECRET_KEY = os.getenv("SECRET_KEY", "change-me")
-    SESSION_COOKIE_SECURE = _bool("SESSION_COOKIE_SECURE", False)
-    SESSION_COOKIE_HTTPONLY = True
-    SESSION_COOKIE_SAMESITE = "Lax"
+    SECRET_KEY = os.getenv("SECRET_KEY", "") or os.urandom(32).hex()
 
-    # Base de données (SQLite) — données métier + réglages (app_settings).
+    # Base de données (SQLite) : données métier, comptes et réglages (app_settings).
     DATABASE_PATH = os.getenv("DATABASE_PATH", os.path.join(ROOT, "data", "fuellog.db"))
 
-    # Marque
-    BRAND_PREFIX = os.getenv("BRAND_PREFIX", "Fuel")
-    BRAND_SUFFIX = os.getenv("BRAND_SUFFIX", "Log")
-    BRAND_BADGE = os.getenv("BRAND_BADGE", "suivi carburant & entretien")
+    # Taille maximale d'un envoi (factures en photo ou PDF, sauvegarde .json).
+    MAX_CONTENT_LENGTH = 64 * 1024 * 1024
 
-    # Cloudflare Access (amorce ; ensuite éditable en base via l'écran Accès & sécurité)
-    CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "")
-    CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "")
-    CF_VERIFY_JWT = _bool("CF_VERIFY_JWT", True)
-
-    # Secours local (LAN). Le mot de passe réel est HASHÉ en base ; ADMIN_PASSWORD
-    # ne sert qu'à amorcer au premier lancement si la base est vide.
-    ALLOW_LOCAL_LOGIN = _bool("ALLOW_LOCAL_LOGIN", True)
-    ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
-
-    # Optionnel : restreindre AUSSI côté appli (sinon on fait confiance à Cloudflare).
-    ALLOWED_EMAILS = [
-        e.strip().lower() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()
-    ]
+    # Compte qui reprend les données d'avant la passerelle (compte n° 1).
+    # Vide : le premier administrateur (groupe « authentik Admins ») qui ouvre le site.
+    COMPTE_PRINCIPAL = os.getenv("FUELLOG_COMPTE_PRINCIPAL", "").strip().lower()

@@ -1,0 +1,16 @@
+{% from "_macros.html" import ic -%}
+<!doctype html>
+<html lang="fr">
+<head>
+{% include "_head.html" %}
+  <title>{{ titre }} · FuelLog</title>
+</head>
+<body>
+<main class="cm-attente"><div class="carte">
+  {{ ic("lock" if code in (401, 403) else "alert", "s22 acc") }}
+  <h1>{{ titre }}</h1>
+  <p>{{ texte }}</p>
+  {% if code == 404 %}<a class="btn pri" href="/">Retour à l'accueil</a>{% endif %}
+</div></main>
+</body>
+</html>

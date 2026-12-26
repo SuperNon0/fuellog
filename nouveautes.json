@@ -1,0 +1,36 @@
+[
+  {
+    "version": "0.9.2",
+    "date": "2026-12-25",
+    "titre": "Plus d'échec silencieux",
+    "points": [
+      "Si l'enregistrement d'un plein ou d'un entretien échoue, FuelLog le dit et garde ce que tu as écrit.",
+      "Quand ta connexion expire, le bandeau « Se reconnecter » s'affiche au lieu de recharger la page.",
+      "Si l'envoi d'une facture échoue, réessayer ne crée plus un deuxième entretien.",
+      "Après minuit, la date proposée est bien celle du jour.",
+      "Le style commun est compressé et gardé par le navigateur, avec la dernière version de la Passerelle."
+    ]
+  },
+  {
+    "version": "0.9.1",
+    "date": "2026-12-24",
+    "titre": "Installation plus sûre",
+    "points": [
+      "Le passage au panel vérifie la place libre et contrôle la copie de la base avant de changer quoi que ce soit.",
+      "Si la console se ferme pendant l'installation, le passage continue et garde son journal.",
+      "En cas d'échec, FuelLog dit qu'il est revenu comme avant seulement après l'avoir vérifié."
+    ]
+  },
+  {
+    "version": "0.9.0",
+    "date": "2026-12-24",
+    "titre": "FuelLog rejoint la Passerelle",
+    "points": [
+      "La connexion, la barre, les couleurs et les Paramètres sont les mêmes que sur tes autres sites.",
+      "« Nouveau plein » est en haut de chaque écran, à côté du véhicule.",
+      "Les mises à jour se font depuis la Passerelle, avec une sauvegarde avant et un retour automatique si FuelLog ne redémarre pas.",
+      "Claude peut lire tes pleins, tes entretiens, tes statistiques et les prix, ajouter un plein ou un entretien et compléter un plein. Il ne peut rien supprimer.",
+      "« Mes données » montre un aperçu avant de remplacer quoi que ce soit, et relit toujours les anciennes sauvegardes."
+    ]
+  }
+]
