@@ -27,7 +27,7 @@
 .fl-tag.meilleur { color: var(--ok-ink); background: var(--ok); border-color: transparent; font-family: var(--f-body); font-weight: 600; }
 .fl-tag.acc { color: var(--ink); background: var(--accent); border-color: transparent; }
 
-/* Précision : 95 % et plus = fiable, 85 % et plus = correct, sinon à surveiller. */
+/* Précision : à 5 points de 100 % = fiable, à 15 points = correct, sinon à surveiller. */
 .fl-prec { font-family: var(--f-mono); font-weight: 500; }
 .fl-prec.ok { color: var(--ok); }
 .fl-prec.moyen { color: var(--warn); }
@@ -39,9 +39,7 @@
 .fl-attente-t { display: grid; gap: 3px; min-width: 0; }
 .fl-attente-t b { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .fl-attente-t small { color: var(--soft); font-size: calc(12.5px * var(--tt)); }
-.fl-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--prog); margin-top: 6px; flex: none; animation: fl-pulse 1.8s ease-in-out infinite; }
-@keyframes fl-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--prog-dim); } 50% { box-shadow: 0 0 0 7px transparent; } }
-@media (prefers-reduced-motion: reduce) { .fl-pulse { animation: none; } }
+.fl-point { width: 10px; height: 10px; border-radius: 50%; background: var(--prog); box-shadow: 0 0 0 5px var(--prog-dim); margin: 6px 5px 0; flex: none; }
 .fl-attente-d { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 640px) { .fl-attente-d { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .fl-attente-d > div, .fl-grille > div { display: grid; gap: 2px; min-width: 0; }

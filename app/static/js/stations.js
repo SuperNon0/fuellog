@@ -2,30 +2,24 @@
 let stationsData = [];
 let stationsFavoris = [];
 let stationsVisible = 5;
-let stationsFilter = 'E10';
+let stationsFilter = CONTEXTE.carburant;
 let stationsSort = 'distance';
 let stationsLoaded = false;
 let stationsMap = null;
+let stationsCalque = null, maPosition = null;
 let stationsMarkers = {};
 let userLat = null, userLng = null;
 
 const CARBUS = ['E10', 'SP95', 'SP98', 'Diesel', 'E85'];
 
-async function loadFavoris() {
-  try {
-    const dbFavs = await getFavoris();
-    // Garde les prix déjà connus (liste proche ou mémoire).
-    stationsFavoris = dbFavs.map(f => {
-      const live = stationsData.find(d => d.id === f.id);
-      const mem = stationsFavoris.find(x => x.id === f.id);
-      return { ...f, prix: (live && live.prix) || (mem && mem.prix) || f.prix || {} };
-    });
-  } catch (e) { /* on garde ceux déjà connus */ }
+/* Favoris avec les prix du jour (le serveur les garde dix minutes). En panne : ceux déjà connus restent. */
+async function rafraichirPrixFavoris() {
+  if (!stationsFavoris.length) return;
+  try { stationsFavoris = await refreshFavorisPrix(); } catch (e) { return; }
   updateStationDropdown();
 }
 
-async function initStations() {
-  await loadFavoris();
+function initStations() {
   if (stationsLoaded) { if (stationsMap) setTimeout(() => stationsMap.invalidateSize(), 50); return; }
   geolocateStations();
 }
@@ -59,24 +53,35 @@ async function searchStationsByCity(e) {
     const geo = await r.json();
     if (!geo.length) { etatStations('erreur', 'Ville introuvable. Essaie avec le code postal.'); return; }
     await loadStations(parseFloat(geo[0].lat), parseFloat(geo[0].lon));
-  } catch (err) { etatStations('erreur', 'La recherche a échoué. Vérifie ta connexion.'); }
+  } catch (err) { etatStations('erreur', 'La recherche de la ville a échoué. Vérifie ton réseau, puis réessaie.'); }
 }
 
+let rechercheStations = 0;
 async function loadStations(lat, lng) {
-  userLat = lat; userLng = lng;
-  try {
-    const res = await getStations(lat, lng);
-    if (res.error) { etatStations('erreur', 'Les prix ne répondent pas : ' + res.error); return; }
-    stationsData = res.stations || [];
-    stationsLoaded = true;
-    stationsVisible = 5;
-    etatStations('ok');
-    renderStationsList();
-    renderStationsMap(lat, lng);
-    updateStationDropdown();
-  } catch (e) {
-    etatStations('erreur', 'Impossible de charger les stations. Vérifie ta connexion.');
+  const moi = ++rechercheStations;
+  let res;
+  try { res = await getStations(lat, lng); } catch (e) {
+    if (moi === rechercheStations) etatStations('erreur', e.message);
+    return;
   }
+  if (moi !== rechercheStations) return;           // une autre recherche est partie entre-temps
+  userLat = lat; userLng = lng;
+  stationsData = res.stations;
+  stationsLoaded = true;
+  stationsVisible = 5;
+  etatStations('ok');
+  renderStationsList();
+  Encre.animerEntree($id('stations-list'));
+  updateStationDropdown();
+  renderStationsMap();
+  if (!res.noms_a_chercher) return;
+  // Les prix sont là ; les vrais noms, plus lents à trouver, arrivent ensuite sans déranger.
+  try { res = await getStations(lat, lng, true); } catch (e) { return; }
+  if (moi !== rechercheStations) return;
+  stationsData = res.stations;
+  renderStationsList();
+  updateStationDropdown();
+  poserStations();
 }
 
 // ---- LISTES ----
@@ -86,9 +91,9 @@ function prixTags(prix) {
 
 function carteStation(s, { meilleur = false, favori = false, vueFavoris = false } = {}) {
   const prix = s.prix ? s.prix[stationsFilter] : null;
-  const sous = vueFavoris
-    ? escapeHtml(s.adresse || '')
-    : [`${nf(s.dist, 1)} km`, s.maj && s.maj !== 'N/A' ? 'mis à jour ' + escapeHtml(s.maj) : '', s.source === 'osm' ? 'OpenStreetMap' : 'prix officiels'].filter(Boolean).join(' · ');
+  const maj = prix && s.maj && s.maj[stationsFilter];
+  const sous = [vueFavoris ? escapeHtml(s.adresse || '') : nf(s.dist, 1) + ' km', maj ? 'prix mis à jour ' + escapeHtml(ilYA(maj)) : '']
+    .filter(Boolean).join(' · ');
   return `<article class="carte fl-station${favori ? ' fav' : ''}" id="${vueFavoris ? 'f' : 's'}-card-${escapeHtml(s.id)}">
     <div class="fl-station-h">
       <div class="tx"><b>${escapeHtml(s.nom)}${meilleur && prix ? ' <span class="fl-tag meilleur">Moins cher</span>' : ''}</b><span>${sous}</span></div>
@@ -111,6 +116,10 @@ function stationsTriees() {
     : [...stationsData].sort((a, b) => a.dist - b.dist);
 }
 
+function stationMoinsChere() {
+  return stationsData.reduce((m, s) => (s.prix[stationsFilter] && (!m || s.prix[stationsFilter] < m.prix[stationsFilter]) ? s : m), null);
+}
+
 function renderStationsList() {
   const list = $id('stations-list');
   const plus = $id('btn-voir-plus-s');
@@ -120,7 +129,7 @@ function renderStationsList() {
     plus.hidden = true;
     return;
   }
-  const moinsChere = [...stationsData].filter(s => s.prix[stationsFilter]).sort((a, b) => a.prix[stationsFilter] - b.prix[stationsFilter])[0];
+  const moinsChere = stationMoinsChere();
   list.innerHTML = triees.slice(0, stationsVisible).map(s => carteStation(s, {
     meilleur: moinsChere && s.id === moinsChere.id,
     favori: stationsFavoris.some(f => f.id === s.id),
@@ -136,41 +145,76 @@ function renderFavorisTab() {
   vide.hidden = !!stationsFavoris.length;
   list.innerHTML = stationsFavoris.map(s => {
     const live = stationsData.find(d => d.id === s.id);
-    if (live && live.prix) s.prix = live.prix;
+    if (live) { s.prix = live.prix; s.maj = live.maj; }
     return carteStation(s, { favori: true, vueFavoris: true });
   }).join('');
 }
 
 // ---- CARTE ----
-function renderStationsMap(lat, lng) {
-  if (stationsMap) { stationsMap.remove(); stationsMap = null; }
-  stationsMarkers = {};
-  const c = { acc: jeton('--accent'), ok: jeton('--ok'), muted: jeton('--muted'), prog: jeton('--prog'), bord: jeton('--bg') };
-  stationsMap = L.map('stations-map', { zoomControl: true }).setView([lat, lng], 13);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
-  L.circleMarker([lat, lng], { radius: 9, fillColor: c.prog, color: c.bord, weight: 2, fillOpacity: 1 }).addTo(stationsMap).bindPopup('<div class="fl-pop"><b>Ta position</b></div>');
+/* La carte n'est faite qu'une fois. Ensuite, on déplace la vue et on change les points : ni le zoom ni les
+   images déjà reçues ne se perdent quand on change de carburant, de favori ou de thème. */
+async function renderStationsMap() {
+  try {
+    poserFeuilleCarte();
+    await chargerScript(CONTEXTE.vendor.leaflet);
+  } catch (e) { toast(e.message, true); return; }
+  if (!stationsMap) {
+    stationsMap = L.map('stations-map', { zoomControl: true });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
+    stationsCalque = L.layerGroup().addTo(stationsMap);
+    maPosition = L.circleMarker([userLat, userLng], { radius: 9, weight: 2, fillOpacity: 1 }).addTo(stationsMap)
+      .bindPopup('<div class="fl-pop"><b>Point de recherche</b></div>');
+  }
+  stationsMap.setView([userLat, userLng], 13);
+  maPosition.setLatLng([userLat, userLng]);
+  poserStations();
+  setTimeout(() => stationsMap.invalidateSize(), 300);
+}
+/* Le style de la carte passe avant celui de FuelLog, qui le met aux couleurs du thème. */
+function poserFeuilleCarte() {
+  if ($id('fl-leaflet')) return;
+  const lien = Object.assign(document.createElement('link'), { id: 'fl-leaflet', rel: 'stylesheet', href: CONTEXTE.vendor.leaflet_css });
+  document.head.insertBefore(lien, document.querySelector('link[href*="fuellog.css"]'));
+}
 
-  const moinsChere = [...stationsData].filter(s => s.prix[stationsFilter]).sort((a, b) => a.prix[stationsFilter] - b.prix[stationsFilter])[0];
-  stationsData.forEach(s => {
-    if (!s.lat || !s.lng) return;
-    const fav = stationsFavoris.some(f => f.id === s.id);
-    const meilleur = moinsChere && s.id === moinsChere.id;
-    const marker = L.circleMarker([s.lat, s.lng], {
-      radius: meilleur ? 10 : 8, fillColor: meilleur ? c.ok : fav ? c.acc : c.muted, color: c.bord, weight: 2, fillOpacity: 1,
-    }).addTo(stationsMap);
-    marker.bindPopup(() => `<div class="fl-pop">
-      <b>${escapeHtml(s.nom)}</b><span>${escapeHtml(s.adresse || '')}</span>
-      <div class="fl-station-tags">${prixTags(s.prix) || '<span class="muted">Prix non disponible</span>'}</div>
-      <div class="ligne" data-station="${escapeHtml(s.id)}">
-        <button type="button" class="btn xs" data-st="waze">${ic('compass', 's16')}Waze</button>
-        <button type="button" class="btn xs" data-st="copier">${ic('copy', 's16')}Adresse</button>
-        <button type="button" class="btn ico xs gh fl-etoile${stationsFavoris.some(f => f.id === s.id) ? ' on' : ''}" data-st="favori" aria-label="Favori">${ic(stationsFavoris.some(f => f.id === s.id) ? 'staron' : 'star', 's16')}</button>
-      </div>
-    </div>`, { maxWidth: 240, className: 'fl-popup' });
-    stationsMarkers[s.id] = marker;
-    marker.on('popupopen', () => { const card = $id('s-card-' + s.id); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+function bulleStation(id) {
+  const s = trouverStation(id), fav = stationsFavoris.some(f => f.id === id);
+  return `<div class="fl-pop">
+    <b>${escapeHtml(s.nom)}</b><span>${escapeHtml(s.adresse || '')}</span>
+    <div class="fl-station-tags">${prixTags(s.prix) || '<span class="muted">Prix non disponible</span>'}</div>
+    <div class="ligne" data-station="${escapeHtml(s.id)}">
+      <button type="button" class="btn xs" data-st="waze">${ic('compass', 's16')}Waze</button>
+      <button type="button" class="btn xs" data-st="copier">${ic('copy', 's16')}Adresse</button>
+      <button type="button" class="btn ico xs gh fl-etoile${fav ? ' on' : ''}" data-st="favori" aria-pressed="${fav}" aria-label="${fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${ic(fav ? 'staron' : 'star', 's16')}</button>
+    </div>
+  </div>`;
+}
+
+/* Un point par station ; ceux qui y sont déjà bougent, les autres arrivent ou partent. */
+function poserStations() {
+  if (!stationsMap) return;
+  const ici = stationsData.filter(s => s.lat && s.lng), ids = new Set(ici.map(s => s.id));
+  Object.keys(stationsMarkers).filter(id => !ids.has(id)).forEach(id => { stationsMarkers[id].remove(); delete stationsMarkers[id]; });
+  ici.forEach(s => {
+    if (stationsMarkers[s.id]) { stationsMarkers[s.id].setLatLng([s.lat, s.lng]); return; }
+    const m = stationsMarkers[s.id] = L.circleMarker([s.lat, s.lng], { weight: 2, fillOpacity: 1 }).addTo(stationsCalque);
+    m.bindPopup(() => bulleStation(s.id), { maxWidth: 240, className: 'fl-popup' });
+    m.on('popupopen', () => { const card = $id('s-card-' + s.id); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
   });
-  setTimeout(() => { if (stationsMap) stationsMap.invalidateSize(); }, 300);
+  colorierCarte();
+}
+function colorierCarte() {
+  if (!stationsMap) return;
+  const c = { acc: jeton('--accent'), ok: jeton('--ok'), muted: jeton('--muted'), prog: jeton('--prog'), bord: jeton('--bg') };
+  maPosition.setStyle({ fillColor: c.prog, color: c.bord });
+  const moinsChere = stationMoinsChere(), favoris = new Set(stationsFavoris.map(f => f.id));
+  Object.entries(stationsMarkers).forEach(([id, m]) => {
+    const meilleur = !!moinsChere && id === moinsChere.id;
+    m.setStyle({ fillColor: meilleur ? c.ok : favoris.has(id) ? c.acc : c.muted, color: c.bord });
+    m.setRadius(meilleur ? 10 : 8);
+    if (meilleur) m.bringToFront();
+    if (m.isPopupOpen()) m.getPopup().update();
+  });
 }
 
 function flyToStation(id) {
@@ -239,13 +283,16 @@ async function toggleStationFav(id) {
     toast('Ajouté aux favoris');
   }
   rafraichirStations();
+  // La nouvelle étoile, celle qu'on voit : dans la bulle de la carte ou dans la liste.
+  const etoile = i < 0 && [...document.querySelectorAll('.fl-etoile.on')].find(b => b.offsetParent && b.closest('[data-station]').dataset.station === id);
+  if (etoile && window.Anim) { Anim.gonfler(etoile.querySelector('svg')); Anim.eclater(etoile); }
 }
 
 function rafraichirStations() {
   if (stationsLoaded) renderStationsList();
   renderFavorisTab();
   updateStationDropdown();
-  if (stationsMap && userLat != null) renderStationsMap(userLat, userLng);
+  poserStations();
 }
 
 async function addFavoriById(e) {
@@ -256,14 +303,14 @@ async function addFavoriById(e) {
   if (stationsFavoris.some(f => f.id === id)) { toast('Elle est déjà dans tes favoris.'); return; }
   try {
     const res = await getStationById(id);
-    if (!res.station) { toast(res.error || 'Station introuvable.', true); return; }
+    if (!res.station) { toast('Station introuvable.', true); return; }
     await addFavori(res.station);
     stationsFavoris.push(res.station);
     input.value = '';
     toast('Station ajoutée aux favoris');
     renderFavorisTab();
     updateStationDropdown();
-  } catch (err) { toast('La recherche a échoué.', true); }
+  } catch (err) { toast(err.message, true); }
 }
 
 async function renommerFavori(id) {
@@ -299,22 +346,23 @@ async function fixGPS(id, btn) {
 
 async function refreshAndRenderFavoris() {
   renderFavorisTab();
-  try {
-    const maj = await refreshFavorisPrix();
-    if (Array.isArray(maj)) { stationsFavoris = maj; renderFavorisTab(); updateStationDropdown(); }
-  } catch (e) { /* on garde les prix en mémoire */ }
+  Encre.animerEntree($id('favoris-stations-list'));
+  await rafraichirPrixFavoris();
+  renderFavorisTab();
 }
 
 // Menu déroulant « Station » du formulaire de plein.
 function updateStationDropdown() {
   const sel = $id('f-station-select');
   if (!sel) return;
-  const option = (s, texte) => `<option value="${escapeHtml(s.id)}" data-nom="${escapeHtml(s.nom)}" data-prix="${escapeHtml(JSON.stringify(s.prix || {}))}" data-maj="${escapeHtml(s.maj || '')}">${escapeHtml(texte)}</option>`;
+  const choisie = sel.value;
+  const option = (s, texte) => `<option value="${escapeHtml(s.id)}" data-nom="${escapeHtml(s.nom)}" data-prix="${escapeHtml(JSON.stringify(s.prix || {}))}" data-maj="${escapeHtml(JSON.stringify(s.maj || {}))}">${escapeHtml(texte)}</option>`;
   let html = '<option value="">Choisir une station</option>';
   if (stationsFavoris.length) html += `<optgroup label="Mes favoris">${stationsFavoris.map(s => option(s, s.nom + (s.dist ? ` (${nf(s.dist, 1)} km)` : ''))).join('')}</optgroup>`;
   if (stationsData.length) html += `<optgroup label="Stations proches">${stationsData.slice(0, 8).map(s => option(s, `${s.nom} (${nf(s.dist, 1)} km)`)).join('')}</optgroup>`;
   html += '<optgroup label="Autre"><option value="autre">Saisir à la main…</option></optgroup>';
   sel.innerHTML = html;
+  if (choisie && [...sel.options].some(o => o.value === choisie)) sel.value = choisie;
 }
 
 function brancherStations() {
@@ -328,13 +376,15 @@ function brancherStations() {
     if (vue === 'favoris') refreshAndRenderFavoris();
     if (vue === 'proches' && stationsMap) setTimeout(() => stationsMap.invalidateSize(), 100);
   }));
+  const allumerCarburant = () => page.querySelectorAll('[data-carbu]').forEach(x => x.classList.toggle('on', x.dataset.carbu === stationsFilter));
+  allumerCarburant();
   // Carburant affiché : les deux groupes de puces restent d'accord.
   page.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-carbu]');
     if (!chip) return;
     stationsFilter = chip.dataset.carbu;
-    page.querySelectorAll('[data-carbu]').forEach(x => x.classList.toggle('on', x.dataset.carbu === stationsFilter));
-    if (stationsLoaded) { renderStationsList(); if (stationsMap) renderStationsMap(userLat, userLng); }
+    allumerCarburant();
+    if (stationsLoaded) { renderStationsList(); colorierCarte(); }
     renderFavorisTab();
   });
   page.querySelectorAll('[data-tri]').forEach(b => b.addEventListener('click', () => {

@@ -3,16 +3,23 @@ function getPrecisionData(liste) {
   return liste.filter(p => p.kmTotal !== null).map(p => ({ p, v: precision(p) })).filter(x => x.v && x.v > 0 && x.v < 3);
 }
 
-function renderPrecision(liste) {
+/* arrivee : on vient d'ouvrir l'écran ; l'anneau se remplit depuis zéro. */
+function renderPrecision(liste, arrivee = false) {
   const precData = getPrecisionData(liste);
   const cercle = $id('gauge-circle');
   cercle.classList.remove('ok', 'moyen', 'bas');
+  if (arrivee) {
+    cercle.style.strokeDashoffset = 233;
+    cercle.getBoundingClientRect();        // l'écran était caché : sans cette lecture, le navigateur saute le départ
+    Encre.animerEntree($id('prec-cartes'));
+    Encre.animerEntree($id('prec-table'));
+  }
   if (!precData.length) {
     $id('gauge-pct').textContent = '—';
     cercle.style.strokeDashoffset = 233;
     $id('prec-desc').textContent = "Complète la phase 2 d'un plein pour voir l'analyse.";
     $id('prec-table').innerHTML = `<div class="vide">${ic('target')}<b>Pas encore de données</b><span>Il faut au moins un plein avec sa phase 2.</span></div>`;
-    if (cPrec) { cPrec.destroy(); cPrec = null; }
+    renderChartPrecision([]);
     return;
   }
   const vals = precData.map(x => Math.round(x.v * 100));
@@ -21,7 +28,9 @@ function renderPrecision(liste) {
   $id('gauge-pct').textContent = moy + ' %';
   cercle.style.strokeDashoffset = 233 - (233 * Math.min(moy, 100) / 100);
   cercle.classList.add(precClass(moy));
-  const avis = moy >= 100 ? 'Ton ODB est <b>un peu optimiste</b>.' : moy >= 92 ? 'Ton ODB est <b>très fiable</b>.' : moy >= 80 ? 'Ton ODB est <b>assez précis</b>.' : 'Ton ODB est <b>peu fiable</b>.';
+  const ecart = Math.abs(100 - moy);
+  const avis = `Ton ODB est <b>${ecart <= 5 ? 'très fiable' : ecart <= 15 ? 'assez précis' : 'peu fiable'}</b>`
+    + (ecart <= 1 ? '.' : moy > 100 ? ' et plutôt prudent : tu roules un peu plus loin que ce qu’il annonce.' : ' et plutôt optimiste : tu roules un peu moins loin que ce qu’il annonce.');
   $id('prec-desc').innerHTML = `${precData.length} plein${precData.length > 1 ? 's' : ''} · moyenne <b>${moy} %</b> · min <b>${min} %</b> · max <b>${max} %</b><br>${avis}`;
   renderChartPrecision(precData);
   $id('prec-table').innerHTML = [...precData].reverse().map(({ p, v }) => {

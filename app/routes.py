@@ -2,26 +2,30 @@
 
 - Identité : panel.comptes (le kit de la Passerelle, compte retrouvé par e-mail).
   `compte_requis` sur chaque page et chaque API.
-- Base et calculs : app/metier.py, partagé avec Claude (app/outils.py).
+- Base et calculs : app/metier.py, stations : app/stations.py, partagés avec Claude (app/outils.py).
+- Une valeur refusée est un `Refus` : sa phrase part telle quelle, en 400.
 - Pages : fuellog.html (tous les écrans, un par ancre) et parametres.html (page commune).
 """
 
 from __future__ import annotations
 
-import io
 import json
+import math
 import os
+import sqlite3
 import time
 import uuid
 
-from flask import (Blueprint, abort, jsonify, render_template,
-                   request, send_from_directory)
+import requests
+from flask import (Blueprint, Response, abort, current_app, jsonify, render_template,
+                   request, send_from_directory, url_for)
 
 from panel.comptes import compte_courant, compte_requis
-from panel.db import get_db
+from panel.db import get_db, sauvegarder
 
 from . import donnees, metier
-from .metier import CARBURANTS, EXTENSIONS, ensure_seed, one, rows, uploads_dir
+from . import stations as prix
+from .metier import CARBURANTS, EXTENSIONS, Refus, ensure_seed, one, rows, uploads_dir
 
 bp = Blueprint("app", __name__, static_folder="static",
                static_url_path="/app-static", template_folder="templates")
@@ -34,6 +38,16 @@ def cid() -> int:
     return compte_courant()["id"]
 
 
+def corps() -> dict:
+    d = request.get_json(silent=True)
+    return d if isinstance(d, dict) else {}
+
+
+@bp.app_errorhandler(Refus)
+def refus(e):
+    return jsonify({"error": str(e)}), 400
+
+
 # ─────────────────────────── pages ──────────────────────────────────────────
 def contexte_page() -> dict:
     """Ce que les scripts des deux pages ont besoin de savoir."""
@@ -44,8 +58,14 @@ def contexte_page() -> dict:
 @bp.route("/")
 @compte_requis
 def dashboard():
-    ensure_seed(cid())
-    return render_template("fuellog.html", contexte=contexte_page())
+    """L'écran part avec ses données : rien à attendre au démarrage. Les graphiques et la carte
+    (deux gros scripts) ne sont chargés que par les écrans qui s'en servent."""
+    moi = cid()
+    vendor = {n: url_for("app.static", filename=f"vendor/{f}") for n, f in
+              (("chart", "chart.umd.js"), ("leaflet", "leaflet.js"), ("leaflet_css", "leaflet.css"))}
+    depart = {"vehicules": metier.vehicules(moi), "types": metier.types_entretien(moi),
+              "favoris": prix.favoris(moi), "pleins": metier.pleins(moi)}
+    return render_template("fuellog.html", contexte={**contexte_page(), "vendor": vendor, "depart": depart})
 
 
 @bp.route("/parametres")
@@ -62,7 +82,45 @@ def uploads(filename):
     if not one("SELECT ef.id FROM entretien_fichiers ef JOIN entretiens e ON e.id = ef.entretien_id "
                "WHERE ef.filename = ? AND e.compte_id = ?", (filename, cid())):
         abort(404)
-    return send_from_directory(uploads_dir(), filename)
+    dossier, nom = uploads_dir(), filename
+    if request.args.get("mini") and (mini := _miniature(filename)):
+        dossier, nom = os.path.split(mini)
+    r = send_from_directory(dossier, nom)
+    # Un nom ne resert jamais : le navigateur de la personne garde sa facture, personne d'autre.
+    r.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    return r
+
+
+def _dossier_mini() -> str:
+    return os.path.join(os.path.dirname(uploads_dir()), "cache", "mini")
+
+
+def _miniature(filename: str) -> str | None:
+    """Petite image d'une facture en photo, faite une fois. None : on montre l'original."""
+    from PIL import Image, ImageOps
+    source, cible = os.path.join(uploads_dir(), filename), os.path.join(_dossier_mini(), filename + ".jpg")
+    if os.path.isfile(cible):
+        return cible
+    try:
+        os.makedirs(_dossier_mini(), exist_ok=True)
+        with Image.open(source) as photo:
+            photo.draft("RGB", (256, 256))
+            photo = ImageOps.exif_transpose(photo).convert("RGB")
+        photo.thumbnail((256, 256))
+        provisoire = f"{cible}.{uuid.uuid4().hex[:8]}"
+        photo.save(provisoire, "JPEG", quality=80)
+        os.replace(provisoire, cible)
+        return cible
+    except Exception:  # noqa: BLE001 : photo abîmée ou format inconnu
+        return None
+
+
+def _effacer_fichier(filename: str) -> None:
+    for chemin in (os.path.join(uploads_dir(), filename), os.path.join(_dossier_mini(), filename + ".jpg")):
+        try:
+            os.unlink(chemin)
+        except OSError:
+            pass
 
 
 # ─────────────────────────── réglages ───────────────────────────────────────
@@ -75,8 +133,7 @@ def reglages_lire():
 @bp.route("/api/reglages", methods=["PUT"])
 @compte_requis
 def reglages_enregistrer():
-    d = request.get_json(silent=True) or {}
-    carb = str(d.get("carburant") or "")
+    carb = str(corps().get("carburant") or "")
     if carb not in CARBURANTS:
         return jsonify({"error": "Carburant inconnu."}), 400
     metier.regler_carburant(cid(), carb)
@@ -93,30 +150,31 @@ def pleins_list():
 @bp.route("/api/pleins", methods=["POST"])
 @api_login_required
 def pleins_add():
-    return jsonify({"id": metier.ajouter_plein(cid(), request.get_json(silent=True) or {})})
+    p = corps()
+    return jsonify({"id": metier.ajouter_plein(cid(), {**metier.plein_valide(p), "vehicule_id": p.get("vehicule_id")})})
 
 
 @bp.route("/api/pleins/<pid>", methods=["PATCH"])
 @api_login_required
 def pleins_phase2(pid):
-    p = request.get_json(silent=True) or {}
-    metier.completer_plein(cid(), pid, p.get("kmTotal"), p.get("estimRestante"))
-    return jsonify({"ok": True})
+    p = corps()
+    return jsonify({"ok": True, "suivants": metier.completer_plein(cid(), pid, p.get("kmTotal"), p.get("estimRestante"))})
 
 
 @bp.route("/api/pleins/<pid>", methods=["PUT"])
 @api_login_required
 def pleins_update(pid):
-    p = request.get_json(silent=True) or {}
+    p = metier.plein_valide(corps())
     db = get_db()
-    db.execute(
-        "UPDATE pleins SET date=?,type=?,kmDepart=?,kmTotal=?,estimPlein=?,estimRestante=?,"
-        "total=?,litres=?,prixL=?,station=?,estPlein=? WHERE id=? AND compte_id=?",
-        (p.get("date"), p.get("type"), p.get("kmDepart"), p.get("kmTotal"), p.get("estimPlein"),
-         p.get("estimRestante"), p.get("total", 0), p.get("litres", 0), p.get("prixL", 0),
-         p.get("station", ""), 1 if p.get("estPlein", 1) else 0, pid, cid()))
+    fait = db.execute(f"UPDATE pleins SET {', '.join(f'{c}=:{c}' for c in p)} WHERE id=:id AND compte_id=:moi",
+                      {**p, "id": pid, "moi": cid()}).rowcount
     db.commit()
-    return jsonify({"ok": True})
+    return _fait(fait, "Ce plein n'existe plus : recharge la page.")
+
+
+def _fait(lignes: int, absent: str):
+    """Une modification qui n'a rien trouvé à modifier se dit : jamais « Enregistré » pour rien."""
+    return jsonify({"ok": True}) if lignes else (jsonify({"error": absent}), 404)
 
 
 @bp.route("/api/pleins/<pid>", methods=["DELETE"])
@@ -131,6 +189,7 @@ def pleins_delete(pid):
 @bp.route("/api/pleins", methods=["DELETE"])
 @api_login_required
 def pleins_delete_all():
+    sauvegarder("avant-effacement")
     db = get_db()
     veh = request.args.get("vehicule")
     if veh:
@@ -151,44 +210,41 @@ def veh_list():
 @bp.route("/api/vehicules", methods=["POST"])
 @api_login_required
 def veh_add():
-    v = request.get_json(silent=True) or {}
-    if not (v.get("nom") or "").strip():
-        return jsonify({"error": "nom requis"}), 400
+    v = metier.vehicule_valide(corps())
     db = get_db()
-    db.execute("INSERT INTO vehicules (compte_id,nom,marque,modele,immatriculation,annee,created_at) "
-               "VALUES (?,?,?,?,?,?,?)",
-               (cid(), v["nom"].strip(), v.get("marque", ""), v.get("modele", ""),
-                v.get("immatriculation", ""), v.get("annee"), time.strftime("%Y-%m-%dT%H:%M:%S")))
+    vid = db.execute("INSERT INTO vehicules (compte_id,nom,marque,modele,immatriculation,annee,created_at) "
+                     "VALUES (:moi,:nom,:marque,:modele,:immatriculation,:annee,:le)",
+                     {**v, "moi": cid(), "le": metier.maintenant()}).lastrowid
     db.commit()
-    return jsonify({"id": db.execute("SELECT last_insert_rowid()").fetchone()[0]})
+    return jsonify({"id": vid})
 
 
 @bp.route("/api/vehicules/<vid>", methods=["PUT"])
 @api_login_required
 def veh_update(vid):
-    v = request.get_json(silent=True) or {}
+    v = metier.vehicule_valide(corps())
     db = get_db()
-    db.execute("UPDATE vehicules SET nom=?,marque=?,modele=?,immatriculation=?,annee=? WHERE id=? AND compte_id=?",
-               (v.get("nom"), v.get("marque", ""), v.get("modele", ""), v.get("immatriculation", ""),
-                v.get("annee"), vid, cid()))
+    fait = db.execute("UPDATE vehicules SET nom=:nom, marque=:marque, modele=:modele, immatriculation=:immatriculation, "
+                      "annee=:annee WHERE id=:id AND compte_id=:moi", {**v, "id": vid, "moi": cid()}).rowcount
     db.commit()
-    return jsonify({"ok": True})
+    return _fait(fait, "Ce véhicule n'existe plus : recharge la page.")
 
 
 @bp.route("/api/vehicules/<vid>", methods=["DELETE"])
 @api_login_required
 def veh_delete(vid):
-    db = get_db()
-    n = db.execute("SELECT COUNT(*) FROM vehicules WHERE compte_id=?", (cid(),)).fetchone()[0]
-    if n <= 1:
-        return jsonify({"error": "Impossible de supprimer le dernier véhicule."}), 400
+    if not one("SELECT id FROM vehicules WHERE id=? AND compte_id=?", (vid, cid())):
+        return jsonify({"error": "Ce véhicule n'existe plus : recharge la page."}), 404
     autre = one("SELECT id FROM vehicules WHERE compte_id=? AND id!=? ORDER BY id ASC LIMIT 1", (cid(), vid))
-    if autre:
-        db.execute("UPDATE pleins SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
-        db.execute("UPDATE entretiens SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
+    if autre is None:
+        return jsonify({"error": "Impossible de supprimer le dernier véhicule."}), 400
+    sauvegarder("avant-effacement")
+    db = get_db()
+    db.execute("UPDATE pleins SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
+    db.execute("UPDATE entretiens SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
     db.execute("DELETE FROM vehicules WHERE id=? AND compte_id=?", (vid, cid()))
     db.commit()
-    return jsonify({"ok": True, "reassignedTo": autre["id"] if autre else None})
+    return jsonify({"ok": True, "reassignedTo": autre["id"]})
 
 
 # ─────────────────────────── TYPES D'ENTRETIEN ──────────────────────────────
@@ -201,16 +257,16 @@ def types_list():
 @bp.route("/api/types", methods=["POST"])
 @api_login_required
 def types_add():
-    nom = ((request.get_json(silent=True) or {}).get("nom") or "").strip()
+    nom = metier.texte(corps().get("nom"), "Type", 100)
     if not nom:
-        return jsonify({"error": "nom requis"}), 400
+        raise Refus("Écris le nom du type.")
     db = get_db()
     try:
-        db.execute("INSERT INTO types_entretien (compte_id,nom) VALUES (?,?)", (cid(), nom))
+        tid = db.execute("INSERT INTO types_entretien (compte_id,nom) VALUES (?,?)", (cid(), nom)).lastrowid
         db.commit()
-        return jsonify({"id": db.execute("SELECT last_insert_rowid()").fetchone()[0]})
-    except Exception:
+    except sqlite3.IntegrityError:
         return jsonify({"error": "Ce type existe déjà."}), 409
+    return jsonify({"id": tid})
 
 
 @bp.route("/api/types/<tid>", methods=["DELETE"])
@@ -232,22 +288,20 @@ def ent_list():
 @bp.route("/api/entretiens", methods=["POST"])
 @api_login_required
 def ent_add():
-    e = request.get_json(silent=True) or {}
-    if not e.get("date"):
-        return jsonify({"error": "date requise"}), 400
-    return jsonify({"id": metier.ajouter_entretien(cid(), e)})
+    e = corps()
+    return jsonify({"id": metier.ajouter_entretien(cid(), {**metier.entretien_valide(e),
+                                                           "vehicule_id": e.get("vehicule_id")})})
 
 
 @bp.route("/api/entretiens/<eid>", methods=["PUT"])
 @api_login_required
 def ent_update(eid):
-    e = request.get_json(silent=True) or {}
+    e = metier.entretien_valide(corps())
     db = get_db()
-    db.execute("UPDATE entretiens SET date=?,km=?,categorie=?,commentaire=?,cout=? WHERE id=? AND compte_id=?",
-               (e.get("date"), e.get("km"), e.get("categorie", ""), e.get("commentaire", ""),
-                e.get("cout", 0), eid, cid()))
+    fait = db.execute("UPDATE entretiens SET date=:date, km=:km, categorie=:categorie, commentaire=:commentaire, cout=:cout "
+                      "WHERE id=:id AND compte_id=:moi", {**e, "id": eid, "moi": cid()}).rowcount
     db.commit()
-    return jsonify({"ok": True})
+    return _fait(fait, "Cet entretien n'existe plus : recharge la page.")
 
 
 @bp.route("/api/entretiens/<eid>", methods=["DELETE"])
@@ -255,14 +309,12 @@ def ent_update(eid):
 def ent_delete(eid):
     db = get_db()
     if one("SELECT id FROM entretiens WHERE id=? AND compte_id=?", (eid, cid())):
-        for f in rows("SELECT filename FROM entretien_fichiers WHERE entretien_id=?", (eid,)):
-            try:
-                os.unlink(os.path.join(uploads_dir(), f["filename"]))
-            except OSError:
-                pass
+        fichiers = rows("SELECT filename FROM entretien_fichiers WHERE entretien_id=?", (eid,))
         db.execute("DELETE FROM entretien_fichiers WHERE entretien_id=?", (eid,))
         db.execute("DELETE FROM entretiens WHERE id=? AND compte_id=?", (eid, cid()))
         db.commit()
+        for f in fichiers:                 # après la base : un échec laisse un fichier de trop, jamais une facture perdue
+            _effacer_fichier(f["filename"])
     return jsonify({"ok": True})
 
 
@@ -272,9 +324,10 @@ def ent_upload(eid):
     if not one("SELECT id FROM entretiens WHERE id=? AND compte_id=?", (eid, cid())):
         return jsonify({"error": "entretien introuvable"}), 404
     db = get_db()
-    count = 0
+    count, refuses = 0, []
     for f in request.files.getlist("fichiers"):
         if f.mimetype not in EXTENSIONS:
+            refuses.append(f.filename or "sans nom")
             continue
         safe = f"{int(time.time()*1000)}-{uuid.uuid4().hex[:8]}{EXTENSIONS[f.mimetype]}"
         f.save(os.path.join(uploads_dir(), safe))
@@ -282,7 +335,7 @@ def ent_upload(eid):
                    (eid, safe, f.filename, f.mimetype))
         count += 1
     db.commit()
-    return jsonify({"ok": True, "count": count})
+    return jsonify({"ok": True, "count": count, "refuses": refuses})
 
 
 @bp.route("/api/entretiens/fichiers/<fid>", methods=["DELETE"])
@@ -292,12 +345,9 @@ def ent_file_delete(fid):
     f = one("SELECT ef.filename FROM entretien_fichiers ef JOIN entretiens e ON e.id=ef.entretien_id "
             "WHERE ef.id=? AND e.compte_id=?", (fid, cid()))
     if f:
-        try:
-            os.unlink(os.path.join(uploads_dir(), f["filename"]))
-        except OSError:
-            pass
         get_db().execute("DELETE FROM entretien_fichiers WHERE id=?", (fid,))
         get_db().commit()
+        _effacer_fichier(f["filename"])
     return jsonify({"ok": True})
 
 
@@ -306,109 +356,37 @@ def ent_file_delete(fid):
 def ent_export_pdf():
     veh = request.args.get("vehicule")
     vehicule = one("SELECT * FROM vehicules WHERE id=? AND compte_id=?", (veh, cid())) if veh else None
-    ents = metier.entretiens(cid(), veh, "ASC")
-    pdf_bytes = _build_carnet_pdf(ents, vehicule)
-    from flask import Response
-    return Response(pdf_bytes, mimetype="application/pdf",
+    from .carnet_pdf import carnet
+    return Response(carnet(metier.entretiens(cid(), veh, "ASC"), vehicule, uploads_dir()), mimetype="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="carnet-entretien.pdf"'})
-
-
-def _build_carnet_pdf(entretiens, vehicule):
-    """Assemble le carnet : récap + pièces jointes (images + PDF fusionnés)."""
-    from fpdf import FPDF
-    from pypdf import PdfReader, PdfWriter
-
-    def clean(s):
-        return str(s or "").encode("latin-1", "replace").decode("latin-1")
-
-    # 1) Récapitulatif via fpdf2
-    rec = FPDF(format="A4", unit="pt")
-    rec.set_auto_page_break(True, margin=50)
-    rec.add_page()
-    rec.set_font("Helvetica", "B", 22)
-    rec.cell(0, 26, "Carnet d'entretien", ln=1)
-    rec.set_font("Helvetica", "", 10)
-    if vehicule:
-        ligne = " · ".join(x for x in [vehicule["nom"], (vehicule["marque"] or "") + " " + (vehicule["modele"] or ""),
-                                       vehicule["immatriculation"], str(vehicule["annee"] or "")] if x and x.strip())
-        rec.set_font("Helvetica", "B", 12)
-        rec.cell(0, 16, clean(ligne), ln=1)
-        rec.set_font("Helvetica", "", 10)
-    total = sum((e.get("cout") or 0) for e in entretiens)
-    rec.cell(0, 14, clean(f"{len(entretiens)} intervention(s) · Total {total:.2f} EUR"), ln=1)
-    rec.ln(8)
-    rec.set_font("Helvetica", "B", 9)
-    rec.cell(70, 16, "Date", border="B")
-    rec.cell(55, 16, "Km", border="B")
-    rec.cell(110, 16, "Categorie", border="B")
-    rec.cell(55, 16, "Cout", border="B")
-    rec.cell(0, 16, "Commentaire", border="B", ln=1)
-    rec.set_font("Helvetica", "", 9)
-    for e in entretiens:
-        dt = "/".join(reversed((e["date"] or "").split("-")))
-        rec.cell(70, 14, clean(dt))
-        rec.cell(55, 14, clean(str(e.get("km") or "-")))
-        rec.cell(110, 14, clean(e.get("categorie") or "-"))
-        rec.cell(55, 14, clean(f"{(e.get('cout') or 0):.2f}"))
-        rec.multi_cell(0, 14, clean(e.get("commentaire") or ""), ln=1)
-    recap_bytes = bytes(rec.output())
-
-    writer = PdfWriter()
-    for pg in PdfReader(io.BytesIO(recap_bytes)).pages:
-        writer.add_page(pg)
-
-    # 2) Pièces jointes, dans l'ordre
-    for e in entretiens:
-        for f in e.get("fichiers", []):
-            path = os.path.join(uploads_dir(), f["filename"])
-            if not os.path.isfile(path):
-                continue
-            legende = f"{'/'.join(reversed((e['date'] or '').split('-')))} - {clean(e.get('categorie') or 'Entretien')}"
-            if f["mimetype"] == "application/pdf":
-                try:
-                    for pg in PdfReader(path).pages:
-                        writer.add_page(pg)
-                except Exception:
-                    pass
-            else:
-                try:
-                    img = FPDF(format="A4", unit="pt")
-                    img.add_page()
-                    img.set_font("Helvetica", "B", 9)
-                    img.cell(0, 14, clean(legende), ln=1)
-                    img.image(path, x=50, y=40, w=495)
-                    for pg in PdfReader(io.BytesIO(bytes(img.output()))).pages:
-                        writer.add_page(pg)
-                except Exception:
-                    pass
-
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
 
 
 # ─────────────────────────── FAVORIS ────────────────────────────────────────
 @bp.route("/api/favoris")
 @api_login_required
 def fav_list():
-    return jsonify(metier.favoris(cid()))
+    return jsonify(prix.favoris(cid()))
 
 
 @bp.route("/api/favoris/refresh-prix")
 @api_login_required
 def fav_refresh():
-    return jsonify(metier.rafraichir_favoris(cid()))
+    return jsonify(prix.rafraichir_favoris(cid()))
 
 
 @bp.route("/api/favoris", methods=["POST"])
 @api_login_required
 def fav_add():
-    f = request.get_json(silent=True) or {}
+    f = corps()
+    numero, nom = metier.texte(f.get("id"), "Numéro", 40), metier.texte(f.get("nom"), "Nom")
+    if not numero or not nom:
+        raise Refus("Cette station n'a pas de numéro ou pas de nom.")
+    tarifs = f.get("prix") if isinstance(f.get("prix"), dict) else {}
     db = get_db()
     db.execute("INSERT OR REPLACE INTO favoris (id,compte_id,nom,adresse,lat,lng,ville,prix_json) "
                "VALUES (?,?,?,?,?,?,?,?)",
-               (str(f.get("id")), cid(), f.get("nom"), f.get("adresse", ""), f.get("lat"), f.get("lng"),
-                f.get("ville", ""), json.dumps(f.get("prix") or {})))
+               (numero, cid(), nom, metier.texte(f.get("adresse"), "Adresse", 300), f.get("lat"), f.get("lng"),
+                metier.texte(f.get("ville"), "Ville"), json.dumps(tarifs)))
     db.commit()
     return jsonify({"ok": True})
 
@@ -416,10 +394,12 @@ def fav_add():
 @bp.route("/api/favoris/<fid>", methods=["PATCH"])
 @api_login_required
 def fav_rename(fid):
-    nom = (request.get_json(silent=True) or {}).get("nom")
-    get_db().execute("UPDATE favoris SET nom=? WHERE id=? AND compte_id=?", (nom, fid, cid()))
+    nom = metier.texte(corps().get("nom"), "Nom")
+    if not nom:
+        raise Refus("Donne un nom à la station.")
+    fait = get_db().execute("UPDATE favoris SET nom=? WHERE id=? AND compte_id=?", (nom, fid, cid())).rowcount
     get_db().commit()
-    return jsonify({"ok": True})
+    return _fait(fait, "Cette station n'est plus dans tes favoris.")
 
 
 @bp.route("/api/favoris/<fid>", methods=["DELETE"])
@@ -430,120 +410,41 @@ def fav_delete(fid):
     return jsonify({"ok": True})
 
 
-# ─────────────────────────── STATIONS (proxy API gouv) ──────────────────────
-def _osm_fuel_pois(lat, lng, rayon_km):
-    """Stations-service depuis OpenStreetMap (Overpass) : vrais noms + positions.
-    Gratuit, sans clé. Best-effort : renvoie [] en cas d'indisponibilité."""
-    import requests
-    r = min(int(rayon_km * 1000), 50000)
-    query = (f'[out:json][timeout:12];'
-             f'(node["amenity"="fuel"](around:{r},{lat},{lng});'
-             f'way["amenity"="fuel"](around:{r},{lat},{lng}););'
-             f'out center tags;')
-    for host in ("https://overpass-api.de/api/interpreter",
-                 "https://overpass.kumi.systems/api/interpreter"):
-        try:
-            resp = requests.post(host, data={"data": query},
-                                 headers={"User-Agent": "FuelLog/1.0 (suivi carburant perso)"},
-                                 timeout=12)
-            if resp.status_code != 200:
-                continue
-            pois = []
-            for el in (resp.json().get("elements") or []):
-                if el.get("type") == "node":
-                    plat, plng = el.get("lat"), el.get("lon")
-                else:
-                    c = el.get("center") or {}
-                    plat, plng = c.get("lat"), c.get("lon")
-                if plat is None or plng is None:
-                    continue
-                t = el.get("tags") or {}
-                nom = t.get("name") or t.get("brand") or t.get("operator")
-                pois.append({"lat": plat, "lng": plng, "nom": nom})
-            if pois:
-                return pois
-        except Exception:
-            continue
-    return []
-
-
-_CHAINES = ("intermarche", "carrefour", "leclerc", "totalenergies", "total", "esso", "avia",
-            "auchan", "casino", "super u", "hyper u", "u express", "systeme u", "shell", "bp",
-            "agip", "dyneff", "geant", "cora", "colruyt")
-
-
-def _norm(s):
-    """minuscule + sans accents, pour comparer les enseignes."""
-    import unicodedata
-    s = unicodedata.normalize("NFKD", (s or "").lower())
-    return "".join(c for c in s if not unicodedata.combining(c))
-
-
-def _enrich_with_osm(stations, lat, lng, rayon):
-    """Recale chaque station gouv sur le point OpenStreetMap correspondant :
-    vrai nom + position précise. Les PRIX restent ceux de l'API gouv.
-    - même enseigne (Intermarché ↔ Intermarché…) : tolérance élargie (600 m) ;
-    - sinon : le point OSM le plus proche à moins de 220 m."""
-    try:
-        pois = _osm_fuel_pois(lat, lng, rayon)
-        if not pois:
-            return stations
-        for s in stations:
-            if not s.get("lat") or not s.get("lng"):
-                continue
-            gov = (s["lat"], s["lng"])
-            nom_norm = _norm(s.get("nom"))
-            chaine = next((c for c in _CHAINES if c in nom_norm), None)
-            best, best_d = None, 999.0
-            for poi in pois:
-                d = metier.distance_km(gov[0], gov[1], poi["lat"], poi["lng"])
-                pn = _norm(poi.get("nom"))
-                meme_enseigne = bool(chaine and pn and chaine in pn)
-                limite = 0.6 if meme_enseigne else 0.30
-                # une correspondance d'enseigne prime sur une simple proximité
-                score = d - (0.4 if meme_enseigne else 0)
-                if d <= limite and score < best_d:
-                    best_d, best = score, poi
-            if best:
-                if best.get("nom"):
-                    s["nom"] = best["nom"]
-                s["lat"], s["lng"] = best["lat"], best["lng"]
-                s["dist"] = round(metier.distance_km(lat, lng, best["lat"], best["lng"]) * 10) / 10
-                s["source"] = "osm"
-    except Exception:
-        pass
-    return stations
+# ─────────────────────────── STATIONS (app/stations.py) ─────────────────────
+PRIX_EN_PANNE = "Le service des prix ne répond pas. Réessaie dans un moment."
 
 
 @bp.route("/api/stations")
 @api_login_required
 def stations():
-    lat = request.args.get("lat", type=float)
-    lng = request.args.get("lng", type=float)
+    """Répond tout de suite avec les prix. noms_a_chercher : il reste des stations sans leur vrai nom ;
+    la page redemande alors la même chose avec noms=1, plus lent (OpenStreetMap)."""
+    lat, lng = request.args.get("lat", type=float), request.args.get("lng", type=float)
     rayon = request.args.get("rayon", default=40, type=float)
-    if lat is None or lng is None:
-        return jsonify({"error": "lat et lng requis"}), 400
+    if lat is None or lng is None or not (abs(lat) <= 90 and abs(lng) <= 180) or not math.isfinite(rayon):
+        raise Refus("Position illisible : cherche une ville.")
+    rayon = min(max(rayon, 1), prix.RAYON_MAX)
     try:
-        trouvees = metier.demander_gouv(f"within_distance(geom,GEOM'POINT({lng} {lat})',{rayon}km)")
-        stations = [metier.station_gouv(s, lat, lng) for s in trouvees]
-        stations = [s for s in stations if s["lat"] and s["lng"] and (s["dist"] or 0) <= rayon]
-        stations = _enrich_with_osm(stations, lat, lng, rayon)  # noms + positions OSM (gratuit)
-        stations.sort(key=lambda s: s["dist"])
-        return jsonify({"stations": stations})
-    except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
+        liste = prix.stations_proches(lat, lng, rayon)
+        if request.args.get("noms"):
+            prix.chercher_noms(liste, lat, lng)
+    except requests.RequestException as exc:
+        current_app.logger.warning("Stations : %s", exc)
+        return jsonify({"error": PRIX_EN_PANNE}), 502
+    manque = [s.pop("cherchee") for s in liste].count(False)
+    return jsonify({"stations": liste, "noms_a_chercher": bool(manque)})
 
 
 @bp.route("/api/stations/by-id/<sid>")
 @api_login_required
 def station_by_id(sid):
-    if not sid.isdigit():
+    if not (sid.isascii() and sid.isdigit()):
         return jsonify({"station": None})
     try:
-        res = metier.demander_gouv(f"id={sid}", 1)
-        return jsonify({"station": metier.station_gouv(res[0], None, None) if res else None})
-    except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"station": prix.station_numero(sid)})
+    except requests.RequestException as exc:
+        current_app.logger.warning("Station %s : %s", sid, exc)
+        return jsonify({"error": PRIX_EN_PANNE}), 502
 
 
 # ─────────────────────────── DONNÉES (CSV / backup / import) ─────────────────
@@ -551,13 +452,12 @@ def _csv(headers, data_rows):
     def esc(v):
         s = "" if v is None else str(v)
         s = s.replace('"', '""')
-        return f'"{s}"' if any(c in s for c in ';"\n') else s
+        return f'"{s}"' if any(c in s for c in ';"\r\n') else s
     lines = [";".join(headers)] + [";".join(esc(c) for c in r) for r in data_rows]
     return "﻿" + "\r\n".join(lines)
 
 
 def _csv_response(name, csv):
-    from flask import Response
     return Response(csv, mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -566,18 +466,18 @@ def _csv_response(name, csv):
 @api_login_required
 def csv_pleins():
     veh = request.args.get("vehicule")
-    q = "SELECT * FROM pleins WHERE compte_id=?" + (" AND vehicule_id=?" if veh else "") + " ORDER BY date ASC, id ASC"
-    pl = rows(q, (cid(), veh) if veh else (cid(),))
     headers = ["Date", "Type entrée", "Carburant", "Km départ", "Km total", "Km parcourus",
                "ODB annoncé (km)", "ODB restant (km)", "Total (€)", "Litres", "Prix/L (€)", "Conso (L/100km)", "Station"]
     out = []
-    for p in pl:
-        km = (p["kmTotal"] - p["kmDepart"]) if (p["kmTotal"] is not None and p["kmDepart"] is not None) else None
-        conso = f"{p['litres']/km*100:.2f}".replace(".", ",") if (p["litres"] and km and km > 0) else ""
-        nb = lambda v: "" if v is None else str(v).replace(".", ",")
+
+    def nb(v):
+        return "" if v is None else str(v).replace(".", ",")
+
+    for p in metier.pleins(cid(), veh):
+        km, conso = metier.km_parcourus(p), metier.consommation(p)
         out.append([p["date"], "Ajout" if p["estPlein"] == 0 else "Plein", p["type"], p["kmDepart"], p["kmTotal"],
                     km, p["estimPlein"], p["estimRestante"], nb(p["total"]), nb(p["litres"]), nb(p["prixL"]),
-                    conso, p["station"]])
+                    nb(conso and f"{conso:.2f}"), p["station"]])
     return _csv_response("pleins.csv", _csv(headers, out))
 
 
@@ -585,8 +485,7 @@ def csv_pleins():
 @api_login_required
 def csv_entretiens():
     veh = request.args.get("vehicule")
-    q = "SELECT * FROM entretiens WHERE compte_id=?" + (" AND vehicule_id=?" if veh else "") + " ORDER BY date ASC, id ASC"
-    ents = rows(q, (cid(), veh) if veh else (cid(),))
+    ents = metier.entretiens(cid(), veh, "ASC")
     headers = ["Date", "Kilométrage", "Catégorie", "Coût (€)", "Commentaire"]
     out = [[e["date"], e["km"], e["categorie"], str(e["cout"] or 0).replace(".", ","), e["commentaire"]] for e in ents]
     return _csv_response("entretiens.csv", _csv(headers, out))
@@ -596,7 +495,6 @@ def csv_entretiens():
 @api_login_required
 def backup():
     """L'export de chacun (Paramètres → Exports). Les admins ont aussi celui du kit, dans Mes données."""
-    from flask import Response
     return Response(json.dumps(donnees.exporter()), mimetype="application/json; charset=utf-8",
                     headers={"Content-Disposition":
                              f'attachment; filename="fuellog-backup-{time.strftime("%Y-%m-%d")}.json"'})
@@ -606,11 +504,11 @@ def backup():
 @api_login_required
 def data_import():
     """La restauration de chacun, dans son compte : {"donnees": …, "confirmer": false} donne l'aperçu."""
-    corps = request.get_json(silent=True) or {}
-    contenu = corps.get("donnees")
+    recu = corps()
+    contenu = recu.get("donnees")
     if isinstance(contenu, dict) and contenu.get("format") == "fuellog-export/1":
         contenu = contenu.get("donnees")      # un export fait par « Mes données »
     try:
-        return jsonify({"ok": True, "message": donnees.importer(contenu, corps.get("confirmer") is True)})
+        return jsonify({"ok": True, "message": donnees.importer(contenu, recu.get("confirmer") is True)})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400

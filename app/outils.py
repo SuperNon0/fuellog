@@ -14,8 +14,8 @@ from passerelle_kit import ErreurOutil, Kit
 from panel.comptes import compte_courant
 
 from . import metier
+from . import stations as prix
 
-KM_MAX = 3_000_000
 VEHICULE = {"type": "integer", "description": "id du véhicule (voir_vehicules) ; inutile s'il n'y en a qu'un"}
 JOUR = {"type": "string", "description": "AAAA-MM-JJ"}
 NOMBRE = {"type": "number"}
@@ -175,11 +175,11 @@ def declarer(kit: Kit) -> None:
             if not any(c.isalnum() for c in lieu):
                 raise ErreurOutil("lieu : une ville ou un code postal.")
             try:
-                stations = metier.stations_de(lieu)
+                stations = prix.stations_de(lieu)
             except Exception:  # noqa: BLE001 : service extérieur, en panne ou injoignable
                 raise ErreurOutil("Le service des prix ne répond pas : réessaie plus tard.") from None
         else:
-            stations = metier.rafraichir_favoris(moi)
+            stations = prix.rafraichir_favoris(moi)
         stations.sort(key=lambda s: s["prix"].get(carb) or 99)
         return {"carburant": carb, "stations": [_station(s, carb) for s in stations[:20]]}
 
@@ -196,12 +196,12 @@ def declarer(kit: Kit) -> None:
         v = _vehicule(moi, vehicule_id, requis=True)
         if not isinstance(complet, bool):
             raise ErreurOutil("complet : true ou false.")
-        if prix_litre is not None and metier.prix_valide(_nombre(prix_litre, "prix_litre", 5)) is None:
+        if prix_litre is not None and prix.prix_valide(_nombre(prix_litre, "prix_litre", 5)) is None:
             raise ErreurOutil("prix_litre : un prix entre 0,5 et 5 €.")
         total = _nombre(total, "total", 5000, requis=True)
         if not total:
             raise ErreurOutil("total : le montant payé, plus grand que 0.")
-        km = _nombre(km_depart, "km_depart", KM_MAX, entier=True)
+        km = _nombre(km_depart, "km_depart", metier.KM_MAX, entier=True)
         avant = metier.pleins(moi, v["id"])
         if km is None and avant:
             dernier = avant[-1]
@@ -212,7 +212,7 @@ def declarer(kit: Kit) -> None:
             "date": _jour(date, defaut=_aujourdhui()), "vehicule_id": v["id"], "kmDepart": km, "kmTotal": None,
             "type": _carburant(carburant, metier.carburant_du_compte(moi), a_la_saisie=True),
             "total": total, "litres": _nombre(litres, "litres", 1000) or 0,
-            "prixL": metier.prix_valide(prix_litre) or 0, "station": _texte(station, "station", 200),
+            "prixL": prix.prix_valide(prix_litre) or 0, "station": _texte(station, "station", 200),
             "estimPlein": _nombre(autonomie_annoncee, "autonomie_annoncee", 5000) or None,
             "estimRestante": None, "estPlein": complet})
         attente = [p["id"] for p in avant if p["kmTotal"] is None]
@@ -236,12 +236,12 @@ def declarer(kit: Kit) -> None:
             raise ErreurOutil("Aucun plein en attente trouvé.")
         if p["kmTotal"] is not None:
             raise ErreurOutil("Ce plein est déjà complet : il se modifie dans FuelLog.")
-        km = _nombre(km_total, "km_total", KM_MAX, entier=True, requis=True)
+        km = _nombre(km_total, "km_total", metier.KM_MAX, entier=True, requis=True)
         reste = _nombre(autonomie_restante, "autonomie_restante", 5000, requis=True)
         if km <= (p["kmDepart"] or 0):
             raise ErreurOutil(f"km_total doit dépasser le kilométrage de départ ({p['kmDepart']}).")
-        metier.completer_plein(moi, p["id"], km, reste)
-        return {"message": "Phase 2 complétée.", "plein": _plein(_lire_plein(moi, p["id"]))}
+        suivants = metier.completer_plein(moi, p["id"], km, reste)
+        return {"message": "Phase 2 complétée." + (f" Le plein suivant repart de {km} km." if suivants else ""), "plein": _plein(_lire_plein(moi, p["id"]))}
 
     @kit.outil("ajouter_entretien", "Ajoute une intervention au carnet d'entretien.",
                {"categorie": {"type": "string", "description": "un des types d'entretien du compte"}, "date": JOUR,
@@ -256,7 +256,7 @@ def declarer(kit: Kit) -> None:
             raise ErreurOutil(f"Type d'entretien inconnu. Choix : {', '.join(types.values())}.")
         eid = metier.ajouter_entretien(moi, {
             "vehicule_id": v["id"], "date": _jour(date, defaut=_aujourdhui()), "categorie": nom,
-            "km": _nombre(km, "km", KM_MAX, entier=True), "cout": _nombre(cout, "cout", 100_000) or 0,
+            "km": _nombre(km, "km", metier.KM_MAX, entier=True), "cout": _nombre(cout, "cout", 100_000) or 0,
             "commentaire": _texte(commentaire, "commentaire", 2000)})
         return {"message": f"Entretien « {nom} » ajouté pour {v['nom']}.", "id": eid}
 

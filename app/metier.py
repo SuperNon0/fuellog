@@ -2,16 +2,16 @@
 
 Tout ce que partagent les écrans (app/routes.py), Claude (app/outils.py) et
 « Mes données » (app/donnees.py) : lire et écrire les véhicules, les pleins, les
-entretiens et les stations d'un compte. Chaque fonction reçoit l'identifiant du
+entretiens d'un compte (les stations et leurs prix : app/stations.py). Chaque fonction reçoit l'identifiant du
 compte : les données d'une personne ne se mélangent jamais avec celles d'une autre.
 """
 from __future__ import annotations
 
-import json
 import math
 import os
-import re
 import time
+
+from datetime import date
 
 from flask import current_app
 
@@ -20,12 +20,15 @@ from panel.settings import get_setting, set_setting
 
 CARBURANTS = ("E10", "SP95", "SP98", "Diesel", "E85")
 CARBURANTS_PLEIN = ("SP95", "SP98", "Diesel", "E85")   # à la saisie, SP95 et E10 sont le même choix
-GOV_URL = ("https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/"
-           "prix-des-carburants-en-france-flux-instantane-v2/records")
-PRIX_GOUV = (("Diesel", "gazole_prix"), ("E10", "e10_prix"), ("SP95", "sp95_prix"),
-             ("SP98", "sp98_prix"), ("E85", "e85_prix"))
 # Factures acceptées : type du fichier → extension posée par FuelLog (jamais celle reçue).
 EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "application/pdf": ".pdf"}
+
+
+KM_MAX = 3_000_000
+
+
+class Refus(ValueError):
+    """Une valeur refusée : le message est une phrase à montrer telle quelle (400 sur /api/)."""
 
 
 # ------------------------------------------------------------------ base
@@ -94,13 +97,79 @@ def types_entretien(compte_id: int) -> list[dict]:
     return rows("SELECT * FROM types_entretien WHERE compte_id=? ORDER BY nom ASC", (compte_id,))
 
 
+# ------------------------------------------------------------------ valeurs reçues d'un formulaire
+def nombre(v, nom: str, maxi: float, entier: bool = False):
+    """Un nombre entre 0 et maxi, ou None si le champ est vide."""
+    if v is None or v == "":
+        return None
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        n = math.nan
+    if isinstance(v, bool) or not 0 <= n <= maxi or (entier and n != int(n)):     # nan échoue aussi
+        raise Refus(f"{nom} : un nombre{' entier' if entier else ''} entre 0 et {f'{maxi:,}'.replace(',', ' ')}.")
+    return int(n) if entier or n == int(n) else n
+
+
+def jour(v) -> str:
+    try:
+        return date.fromisoformat(str(v or "")[:10]).isoformat()
+    except ValueError:
+        raise Refus("Renseigne la date.") from None
+
+
+def texte(v, nom: str, maxi: int = 200) -> str:
+    v = str(v or "").strip()
+    if len(v) > maxi:
+        raise Refus(f"{nom} : {maxi} signes au plus.")
+    return v
+
+
+def plein_valide(p: dict) -> dict:
+    """Les valeurs d'un plein, vérifiées ; les mêmes règles pour ajouter et pour modifier."""
+    propre = {
+        "date": jour(p.get("date")), "type": texte(p.get("type"), "Carburant", 20),
+        "kmDepart": nombre(p.get("kmDepart"), "Km de départ", KM_MAX, entier=True),
+        "kmTotal": nombre(p.get("kmTotal"), "Km total", KM_MAX, entier=True),
+        "estimPlein": nombre(p.get("estimPlein"), "Autonomie annoncée", 5000),
+        "estimRestante": nombre(p.get("estimRestante"), "Autonomie restante", 5000),
+        "total": nombre(p.get("total"), "Prix total", 5000) or 0, "litres": nombre(p.get("litres"), "Litres", 1000) or 0,
+        "prixL": nombre(p.get("prixL"), "Prix au litre", 20) or 0, "station": texte(p.get("station"), "Station"),
+        "estPlein": 1 if p.get("estPlein", 1) else 0}
+    if not propre["type"]:
+        raise Refus("Choisis un carburant.")
+    if propre["kmTotal"] is not None and propre["kmTotal"] <= (propre["kmDepart"] or 0):
+        raise Refus("Le km total doit dépasser le km de départ.")
+    return propre
+
+
+def entretien_valide(e: dict) -> dict:
+    return {"date": jour(e.get("date")), "km": nombre(e.get("km"), "Kilométrage", KM_MAX, entier=True),
+            "categorie": texte(e.get("categorie"), "Catégorie", 100),
+            "commentaire": texte(e.get("commentaire"), "Commentaire", 5000),
+            "cout": nombre(e.get("cout"), "Coût", 1_000_000) or 0}
+
+
+def vehicule_valide(v: dict) -> dict:
+    propre = {"nom": texte(v.get("nom"), "Nom", 80), "marque": texte(v.get("marque"), "Marque", 80),
+              "modele": texte(v.get("modele"), "Modèle", 80),
+              "immatriculation": texte(v.get("immatriculation"), "Immatriculation", 20),
+              "annee": nombre(v.get("annee"), "Année", 2100, entier=True)}
+    if not propre["nom"]:
+        raise Refus("Donne un nom au véhicule.")
+    return propre
+
+
 # ------------------------------------------------------------------ pleins
+# Deux pleins le même jour : celui qui part du plus petit kilométrage d'abord, quel que soit l'ordre de saisie.
+ORDRE_PLEINS = "ORDER BY date ASC, COALESCE(kmDepart, 0) ASC, id ASC"
+
+
 def pleins(compte_id: int, vehicule_id=None) -> list[dict]:
     ensure_seed(compte_id)
     if vehicule_id:
-        return rows("SELECT * FROM pleins WHERE compte_id=? AND vehicule_id=? ORDER BY date ASC, id ASC",
-                    (compte_id, vehicule_id))
-    return rows("SELECT * FROM pleins WHERE compte_id=? ORDER BY date ASC, id ASC", (compte_id,))
+        return rows(f"SELECT * FROM pleins WHERE compte_id=? AND vehicule_id=? {ORDRE_PLEINS}", (compte_id, vehicule_id))
+    return rows(f"SELECT * FROM pleins WHERE compte_id=? {ORDRE_PLEINS}", (compte_id,))
 
 
 def vehicule_du_compte(compte_id: int, vehicule_id) -> int | None:
@@ -123,12 +192,25 @@ def ajouter_plein(compte_id: int, p: dict) -> int:
     return pid
 
 
-def completer_plein(compte_id: int, plein_id, km_total, autonomie_restante) -> None:
-    """Phase 2 : le kilométrage atteint et l'autonomie que la voiture affichait encore."""
+def completer_plein(compte_id: int, plein_id, km_total, autonomie_restante) -> int:
+    """Phase 2 : le kilométrage atteint et l'autonomie que la voiture affichait encore.
+
+    Un plein saisi pendant que celui-ci attendait est parti du même kilométrage, faute de mieux : il
+    repart maintenant du vrai, sinon les mêmes kilomètres compteraient deux fois. Rend leur nombre."""
     db = get_db()
+    p = one("SELECT * FROM pleins WHERE id=? AND compte_id=?", (plein_id, compte_id))
+    if p is None:
+        raise Refus("Ce plein n'existe plus : recharge la page.")
+    km = nombre(km_total, "Km total", KM_MAX, entier=True)
+    if km is None or km <= (p["kmDepart"] or 0):
+        raise Refus("Le km total doit dépasser le km de départ.")
     db.execute("UPDATE pleins SET kmTotal=?, estimRestante=? WHERE id=? AND compte_id=?",
-               (km_total, autonomie_restante, plein_id, compte_id))
+               (km, nombre(autonomie_restante, "Autonomie restante", 5000), p["id"], compte_id))
+    n = db.execute("UPDATE pleins SET kmDepart=? WHERE compte_id=? AND vehicule_id IS ? AND kmDepart=? AND id<>? "
+                   "AND (date > ? OR (date = ? AND id > ?)) AND (kmTotal IS NULL OR kmTotal > ?)",
+                   (km, compte_id, p["vehicule_id"], p["kmDepart"], p["id"], p["date"], p["date"], p["id"], km)).rowcount
     db.commit()
+    return n
 
 
 # Les mêmes calculs que l'écran (app/static/js/app.js) : garder les deux d'accord.
@@ -190,9 +272,12 @@ def entretiens(compte_id: int, vehicule_id=None, ordre: str = "DESC") -> list[di
     q = "SELECT * FROM entretiens WHERE compte_id=?" + (" AND vehicule_id=?" if vehicule_id else "")
     liste = rows(f"{q} ORDER BY date {ordre}, id {ordre}",
                  (compte_id, vehicule_id) if vehicule_id else (compte_id,))
+    fichiers: dict[int, list[dict]] = {}
+    for f in rows("SELECT f.id, f.filename, f.original_name, f.mimetype, f.entretien_id FROM entretien_fichiers f "
+                  "JOIN entretiens e ON e.id = f.entretien_id WHERE e.compte_id=? ORDER BY f.id", (compte_id,)):
+        fichiers.setdefault(f.pop("entretien_id"), []).append(f)
     for e in liste:
-        e["fichiers"] = rows("SELECT id, filename, original_name, mimetype FROM entretien_fichiers "
-                             "WHERE entretien_id=?", (e["id"],))
+        e["fichiers"] = fichiers.get(e["id"], [])
     return liste
 
 
@@ -205,78 +290,3 @@ def ajouter_entretien(compte_id: int, e: dict) -> int:
                 e.get("categorie", ""), e.get("commentaire", ""), e.get("cout", 0), maintenant()))
     db.commit()
     return eid
-
-
-# ------------------------------------------------------------------ stations et prix (API de l'État)
-def prix_valide(v):
-    try:
-        v = float(v)
-        return round(v * 1000) / 1000 if 0.5 < v < 5 else None
-    except (TypeError, ValueError):
-        return None
-
-
-def prix_de(s: dict) -> dict:
-    return {cle: v for cle, champ in PRIX_GOUV if (v := prix_valide(s.get(champ))) is not None}
-
-
-def demander_gouv(where: str, limite: int = 100) -> list[dict]:
-    import requests
-    r = requests.get(GOV_URL, params={"limit": limite, "where": where},
-                     headers={"Accept": "application/json"}, timeout=12)
-    r.raise_for_status()
-    return r.json().get("results") or []
-
-
-def distance_km(lat1, lng1, lat2, lng2) -> float:
-    d_lat, d_lng = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
-    a = (math.sin(d_lat / 2) ** 2
-         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lng / 2) ** 2)
-    return 6371.0 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-
-
-def station_gouv(s: dict, lat, lng) -> dict:
-    geo = s.get("geom") or {}
-    s_lat = geo.get("lat") if geo else (int(s["latitude"]) / 100000 if s.get("latitude") else None)
-    s_lng = geo.get("lon") if geo else (int(s["longitude"]) / 100000 if s.get("longitude") else None)
-    dist = round(distance_km(lat, lng, s_lat, s_lng) * 10) / 10 if s_lat and s_lng and lat and lng else None
-    enseignes = s.get("enseignes")
-    nom = (enseignes[0] if isinstance(enseignes, list) and enseignes else enseignes) or s.get("brand") \
-        or f"Station {s.get('ville', '')}".strip()
-    adresse = ", ".join(x for x in [s.get("adresse"), s.get("cp"), s.get("ville")] if x)
-    return {"id": str(s.get("id")), "nom": nom, "adresse": adresse, "ville": s.get("ville", ""),
-            "lat": s_lat, "lng": s_lng, "dist": dist, "prix": prix_de(s), "maj": "N/A",
-            "services": [], "source": "gouv"}
-
-
-def stations_de(lieu: str) -> list[dict]:
-    """Stations d'un code postal ou d'une ville. Le texte est réduit à des lettres et des chiffres
-    avant d'entrer dans la question posée à l'API."""
-    lieu = re.sub(r"[^\w' -]", "", lieu or "", flags=re.UNICODE).strip()
-    if re.fullmatch(r"\d{5}", lieu):
-        where = f"cp='{lieu}'"
-    else:
-        where = 'search(ville,"' + lieu + '")'
-    return [station_gouv(s, None, None) for s in demander_gouv(where)]
-
-
-def favoris(compte_id: int) -> list[dict]:
-    liste = rows("SELECT * FROM favoris WHERE compte_id=?", (compte_id,))
-    for f in liste:
-        f["prix"] = json.loads(f.get("prix_json") or "{}")
-    return liste
-
-
-def rafraichir_favoris(compte_id: int) -> list[dict]:
-    """Reprend les prix du jour des favoris ; l'API en panne, les derniers prix connus restent."""
-    ids = [str(f["id"]) for f in favoris(compte_id) if str(f["id"]).isdigit()]
-    if ids:
-        try:
-            db = get_db()
-            for s in demander_gouv(f"id IN ({','.join(ids)})"):
-                db.execute("UPDATE favoris SET prix_json=? WHERE id=? AND compte_id=?",
-                           (json.dumps(prix_de(s)), str(s.get("id")), compte_id))
-            db.commit()
-        except Exception as exc:  # noqa: BLE001
-            current_app.logger.warning("Prix des favoris : %s", exc)
-    return favoris(compte_id)
