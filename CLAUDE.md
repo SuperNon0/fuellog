@@ -16,9 +16,14 @@ jour viennent du hub. Tous les textes de l'interface et les réponses sont en **
   - `panel/comptes.py` : compte local par e-mail, créé à la première visite, lu par
     `kit.utilisateur()` ; décorateur `@compte_requis` (pages et API).
   - `panel/db.py` : `sauvegarder()` copie la base dans `data/sauvegardes/`.
-    Une sauvegarde est faite toute seule avant toute migration et avant tout import.
+    Une sauvegarde est faite toute seule avant toute nouvelle table, avant tout import et avant
+    « Tout effacer » ou la suppression d'un véhicule.
 - `app/` : le métier.
-  - `metier.py` : base et calculs, partagés entre les écrans et Claude.
+  - `metier.py` : base, calculs et contrôle des valeurs reçues (`plein_valide`…), partagés entre
+    les écrans et Claude. Une valeur refusée lève `Refus` : sa phrase part telle quelle, en 400.
+  - `stations.py` : prix (API de l'État, gardés 10 min) et vrais noms (OpenStreetMap, gardés dans
+    `stations_osm`). L'écran demande les prix, puis les noms (`&noms=1`), plus lents.
+  - `carnet_pdf.py` : le carnet d'entretien en PDF.
   - `routes.py` (`/`, `/parametres`, `/api/*`), `donnees.py` (export, import),
     `outils.py` (outils Claude : lire et ajouter, **jamais supprimer**, décidé avec Noë).
   - `templates/fuellog.html` : tous les écrans, un par ancre. `static/js/` : `api.js` et
@@ -27,6 +32,10 @@ jour viennent du hub. Tous les textes de l'interface et les réponses sont en **
   1.0.0 quand Noë valide. `docs/IDEES.md` : les idées pour plus tard.
 - Commandes : `python manage.py sauvegarder`, `python manage.py comptes`,
   `python -m pytest tests -q`.
+- `gunicorn.conf.py` (lu tout seul) : quatre demandes à la fois par processus.
+- La page `/` part avec ses données (`CONTEXTE.depart`) : aucun appel au démarrage. Un gros script
+  (graphiques, carte) se charge par `chargerScript()`, dans l'écran qui s'en sert.
+- Un appel refusé lève `ErreurApi` dans la page : ne jamais tester `r.error`.
 - Les données sont rangées par `compte_id`. Le compte n° 1 garde les données
   d'avant la passerelle : il revient toujours à `FUELLOG_COMPTE_PRINCIPAL` (e-mail) ou, à
   défaut, au premier administrateur qui ouvre le site.
@@ -57,6 +66,8 @@ jour viennent du hub. Tous les textes de l'interface et les réponses sont en **
 6. Les pages prennent toute la largeur (Noë a un écran de 2560 px).
 7. **Toute explication va dans une bulle « ? »** (`q(...)` dans `_macros.html`), jamais en
    texte sous un élément.
+   Animations : seulement celles du hub (`Anim.…`, `Encre.animerEntree`, `data-anim`), derrière
+   `window.Anim &&`. Ni `@keyframes`, ni animation de Chart.js. Il en manque une : la demander au Hub.
 8. Jamais d'`alert()`, `confirm()` ni `prompt()` : `Encre.confirmer`, `Encre.demander`,
    `Encre.toast`.
 9. Les icônes propres à FuelLog sont dans `_icones.html` (et la liste `ICONES_FUELLOG` de
