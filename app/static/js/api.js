@@ -22,7 +22,6 @@ async function envoyer(url, options) {
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (res.status === 401 || (res.redirected && !data)) await connexion();
-  if (res.status !== 401 && !res.ok && data && data.error) return data;
   if (!res.ok || data === null) throw new ErreurApi((data && (data.erreur || data.error)) || `FuelLog a répondu une erreur (${res.status}).`);
   return data;
 }
@@ -49,14 +48,13 @@ async function deletePlein(id) { return apiCall('DELETE', `${API_PLEINS}/${id}`)
 async function deleteAllPleins(vehiculeId) { return apiCall('DELETE', vehiculeId ? `${API_PLEINS}?vehicule=${vehiculeId}` : API_PLEINS); }
 
 // Favoris
-async function getFavoris() { return apiCall('GET', API_FAVORIS); }
 async function refreshFavorisPrix() { return apiCall('GET', `${API_FAVORIS}/refresh-prix`); }
 async function addFavori(f) { return apiCall('POST', API_FAVORIS, f); }
 async function renameFavori(id, nom) { return apiCall('PATCH', `${API_FAVORIS}/${id}`, { nom }); }
 async function deleteFavori(id) { return apiCall('DELETE', `${API_FAVORIS}/${id}`); }
 
 // Stations
-async function getStations(lat, lng) { return apiCall('GET', `${API_STATIONS}?lat=${lat}&lng=${lng}`); }
+async function getStations(lat, lng, avecNoms = false) { return apiCall('GET', `${API_STATIONS}?lat=${lat}&lng=${lng}${avecNoms ? '&noms=1' : ''}`); }
 async function getStationById(id) { return apiCall('GET', `${API_STATIONS}/by-id/${encodeURIComponent(id)}`); }
 
 // Entretiens
@@ -109,7 +107,7 @@ function toast(msg, err = false) {
 /* Une seule feuille de formulaire à la fois, faite d'un <template>. */
 let feuilleOuverte = null;
 function ouvrirFeuille(tplId, titre, options = {}) {
-  if (feuilleOuverte && !feuilleOuverte.ferme) feuilleOuverte.fermer();
+  if (feuilleActive()) feuilleOuverte.fermer();
   const tpl = document.getElementById(tplId);
   feuilleOuverte = Encre.feuille({ titre: escapeHtml(titre), html: tpl.innerHTML, ...options });
   return feuilleOuverte;
@@ -119,9 +117,34 @@ function fermerFeuille() {
   feuilleOuverte = null;
   return f && !f.ferme ? f.fermer() : Promise.resolve();
 }
+const feuilleActive = () => !!feuilleOuverte && !feuilleOuverte.ferme;
 const $id = (id) => document.getElementById(id);
+
+/* Nombres à la française. Un format se fabrique une fois et resert : c'est ce qui coûte cher. */
+const FORMATS = {};
+const nf = (n, d = 0) => (FORMATS[d] ||= new Intl.NumberFormat('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d })).format(n);
+const euros = (n) => nf(n, 2) + ' €';
+
+/* Un gros script (graphiques, carte) n'est chargé que par l'écran qui s'en sert, une seule fois. */
+const scriptsCharges = {};
+function chargerScript(src) {
+  return scriptsCharges[src] ||= new Promise((ok, non) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = ok;
+    s.onerror = () => { delete scriptsCharges[src]; s.remove(); non(new ErreurApi('Une partie de la page n’a pas pu se charger. Vérifie ton réseau, puis réessaie.')); };
+    document.head.append(s);
+  });
+}
 /* La date du jour, à l'heure de l'appareil (toISOString donnerait la veille après minuit). */
 function aujourdhui() { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); }
+/* « aujourd'hui », « hier », « il y a 4 jours », puis la date. */
+function ilYA(quand) {
+  const d = new Date(quand);
+  if (isNaN(d)) return 'date inconnue';
+  const jours = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  return jours <= 0 ? "aujourd'hui" : jours === 1 ? 'hier' : jours < 31 ? `il y a ${jours} jours` : 'le ' + d.toLocaleDateString('fr-FR');
+}
 
 /* Couleurs des graphiques et de la carte : lues dans les jetons de encre.css. */
 function jeton(nom) { return getComputedStyle(document.documentElement).getPropertyValue(nom).trim(); }

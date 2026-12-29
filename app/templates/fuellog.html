@@ -2,7 +2,6 @@
 <!doctype html>
 <html lang="fr">
 <head>
-{% set feuilles_vendor = [url_for('app.static', filename='vendor/leaflet.css')] %}
 {% include "_head.html" %}
   <title>FuelLog</title>
 </head>
@@ -28,25 +27,7 @@
           <h1 class="page-t">Historique</h1>
         </div>
 
-        <div class="carte fl-attente" id="phase1-banner" hidden>
-          <div class="fl-attente-h">
-            <span class="fl-pulse" aria-hidden="true"></span>
-            <div class="fl-attente-t">
-              <b><span id="phase1-date">—</span> <span class="fl-tag" id="phase1-type">SP95</span> <span class="fl-tag ajout" id="phase1-ajout" hidden>Ajout</span></b>
-              <small id="phase1-sub">Plein en attente : la phase 2 est à compléter au prochain plein</small>
-            </div>
-          </div>
-          <div class="fl-attente-d">
-            <div><span class="lbl-mono">Départ</span><b id="phase1-km">—</b></div>
-            <div><span class="lbl-mono">ODB</span><b id="phase1-odb">—</b></div>
-            <div><span class="lbl-mono">Payé</span><b id="phase1-total">—</b></div>
-            <div><span class="lbl-mono">Station</span><b id="phase1-station">—</b></div>
-          </div>
-          <div class="ligne">
-            <button type="button" class="btn prg sm" id="btn-phase1-p2">{{ ic("check", "s18") }}Compléter la phase 2</button>
-            <button type="button" class="btn sm gh" id="btn-phase1-edit">{{ ic("edit", "s18") }}Modifier</button>
-          </div>
-        </div>
+        <div id="phase1-liste"></div>
 
         <div class="sec-h"><h2 class="sec-t">Pleins complets</h2><span class="esp"></span><button type="button" class="btn xs gh dn" id="btn-tout-effacer">{{ ic("trash", "s16") }}Tout effacer</button></div>
         <div class="liste-r fl-histo" id="histo-rows"></div>
@@ -84,17 +65,18 @@
           <div class="tuile"><div class="k">Km par mois</div><div class="v"><span id="st-km-mois">—</span><small>km</small></div></div>
         </div>
         <div class="fl-graphes">
-          <div class="bloc fl-graphe"><div class="lbl-mono">Consommation par plein (L/100 km)</div><canvas id="cL"></canvas></div>
-          <div class="bloc fl-graphe"><div class="lbl-mono">Dépenses par mois (€)</div><canvas id="cM"></canvas></div>
-          <div class="bloc fl-graphe"><div class="lbl-mono">Dépense par plein (€)</div><canvas id="cD"></canvas></div>
-          <div class="bloc fl-graphe"><div class="lbl-mono">Prix au litre (€)</div><canvas id="cP"></canvas></div>
-          <div class="bloc fl-graphe"><div class="lbl-mono">Km parcourus par plein</div><canvas id="cK"></canvas></div>
+          <div class="bloc fl-graphe" hidden><div class="lbl-mono">Consommation par plein (L/100 km)</div><canvas id="cL"></canvas></div>
+          <div class="bloc fl-graphe" hidden><div class="lbl-mono">Dépenses par mois (€)</div><canvas id="cM"></canvas></div>
+          <div class="bloc fl-graphe" hidden><div class="lbl-mono">Dépense par plein (€)</div><canvas id="cD"></canvas></div>
+          <div class="bloc fl-graphe" hidden><div class="lbl-mono">Prix au litre (€)</div><canvas id="cP"></canvas></div>
+          <div class="bloc fl-graphe" hidden><div class="lbl-mono">Km parcourus par plein</div><canvas id="cK"></canvas></div>
         </div>
       </section>
 
       <!-- ===================================================== PRÉCISION -->
       <section class="page" data-page="precision" aria-label="Précision ODB">
         <div class="page-h"><h1 class="page-t">Précision ODB {{ q("Précision ODB", "Compare l'autonomie annoncée par l'ordinateur de bord (ODB) à la distance vraiment parcourue, plus ce qu'il annonçait encore au plein suivant.") }}</h1></div>
+        <div id="prec-cartes">
         <div class="carte fl-prec-carte">
           <div class="fl-jauge">
             <svg width="96" height="96" viewBox="0 0 90 90" aria-hidden="true">
@@ -105,7 +87,8 @@
           </div>
           <p class="soft" id="prec-desc">Complète la phase 2 d'un plein pour voir l'analyse.</p>
         </div>
-        <div class="bloc fl-graphe"><div class="lbl-mono">Précision par plein (%)</div><canvas id="cPrec"></canvas></div>
+        <div class="bloc fl-graphe" hidden><div class="lbl-mono">Précision par plein (%)</div><canvas id="cPrec"></canvas></div>
+        </div>
         <div class="sec-h"><h2 class="sec-t">Détail par plein</h2></div>
         <div class="liste-r" id="prec-table"></div>
       </section>
@@ -124,7 +107,7 @@
             <button type="button" class="btn ico" id="btn-me-localiser" aria-label="Autour de moi" title="Autour de moi">{{ ic("pin", "s18") }}</button>
           </form>
           <div class="chips fl-carbu" data-carbu-groupe>
-            <button type="button" class="chip on" data-carbu="E10">E10</button>
+            <button type="button" class="chip" data-carbu="E10">E10</button>
             <button type="button" class="chip" data-carbu="SP95">SP95 (E5)</button>
             <button type="button" class="chip" data-carbu="SP98">SP98</button>
             <button type="button" class="chip" data-carbu="Diesel">Diesel</button>
@@ -150,7 +133,7 @@
             <button type="submit" class="btn">{{ ic("plus", "s18") }}Ajouter</button>
           </form>
           <div class="chips fl-carbu" data-carbu-groupe>
-            <button type="button" class="chip on" data-carbu="E10">E10</button>
+            <button type="button" class="chip" data-carbu="E10">E10</button>
             <button type="button" class="chip" data-carbu="SP95">SP95 (E5)</button>
             <button type="button" class="chip" data-carbu="SP98">SP98</button>
             <button type="button" class="chip" data-carbu="Diesel">Diesel</button>
@@ -283,8 +266,6 @@
 </template>
 
 <script type="application/json" id="fl-contexte">{{ contexte|tojson }}</script>
-<script src="{{ url_for('app.static', filename='vendor/chart.umd.js') }}"></script>
-<script src="{{ url_for('app.static', filename='vendor/leaflet.js') }}"></script>
 <script src="{{ url_for('app.static', filename='js/api.js') }}"></script>
 <script src="{{ url_for('app.static', filename='js/charts.js') }}"></script>
 <script src="{{ url_for('app.static', filename='js/precision.js') }}"></script>

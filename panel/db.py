@@ -69,6 +69,10 @@ def sauvegarder(raison: str = "manuelle") -> str | None:
     dossier = Path(source).parent / "sauvegardes"
     dossier.mkdir(parents=True, exist_ok=True)
     cible = dossier / f"fuellog-{raison}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    try:
+        cible.touch(exist_ok=False)
+    except FileExistsError:            # deux copies dans la même seconde (gunicorn a deux processus)
+        cible = cible.with_name(f"{cible.stem}-{os.getpid()}.db")
     src = sqlite3.connect(source, timeout=30)
     dst = sqlite3.connect(str(cible))
     try:
@@ -80,7 +84,7 @@ def sauvegarder(raison: str = "manuelle") -> str | None:
     return str(cible)
 
 
-def _table_existe(db: sqlite3.Connection, nom: str) -> bool:
+def table_existe(db: sqlite3.Connection, nom: str) -> bool:
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (nom,)).fetchone() is not None
 
 
@@ -88,7 +92,7 @@ def init_db() -> None:
     """Crée les tables manquantes. Avant d'ajouter la table des comptes à une base
     existante, fait une sauvegarde complète (data/sauvegardes/)."""
     db = get_db()
-    if not _table_existe(db, "comptes") and _table_existe(db, "pleins"):
+    if not table_existe(db, "comptes") and table_existe(db, "pleins"):
         sauvegarder("avant-passerelle")
     db.executescript(SCHEMA)
     db.executescript(SCHEMA_COMPTES)

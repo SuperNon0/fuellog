@@ -34,8 +34,7 @@ sectionFuelLog('saisie', async (el) => {
     if (!b || b.dataset.v === CONTEXTE.carburant) return;
     allumer(b.dataset.v);
     try {
-      const r = await saveReglages({ carburant: b.dataset.v });
-      if (r.error) throw new Error(r.error);
+      await saveReglages({ carburant: b.dataset.v });
       CONTEXTE.carburant = b.dataset.v;
       toast('Enregistré');
     } catch (err) { allumer(CONTEXTE.carburant); toast(err.message, true); }
@@ -85,11 +84,9 @@ async function validerVehicule() {
     annee: parseInt($id('veh-annee').value) || null,
   };
   if (editVehiculeId) {
-    const r = await updateVehicule(editVehiculeId, v);
-    if (r && r.error) { toast(r.error, true); return; }
+    await updateVehicule(editVehiculeId, v);
   } else {
     const r = await addVehicule(v);
-    if (r && r.error) { toast(r.error, true); return; }
     currentVehicleId = r.id;
     memoVehicule(currentVehicleId);
   }
@@ -105,8 +102,7 @@ async function supprimerVehicule(id) {
   const ok = await Encre.confirmer(`Ses pleins et ses entretiens seront rattachés à un autre véhicule : rien n'est perdu.`,
     { titre: `Supprimer « ${v ? v.nom : ''} » ?`, ok: 'Supprimer', danger: true });
   if (!ok) return;
-  const r = await deleteVehicule(id);
-  if (r && r.error) { toast(r.error, true); return; }
+  await deleteVehicule(id);
   if (currentVehicleId === id) { currentVehicleId = null; memoVehicule(null); }
   await loadVehicules();
   renderVehicules();
@@ -140,8 +136,7 @@ async function ajouterType(e) {
   const input = $id('param-type-input');
   const nom = input.value.trim();
   if (!nom) return;
-  const r = await addType(nom);
-  if (r && r.error) { toast(r.error, true); return; }
+  await addType(nom);
   input.value = '';
   await loadTypes();
   renderTypes();
@@ -207,11 +202,9 @@ async function restaurerSauvegarde(fichier) {
   try { donnees = JSON.parse(await fichier.text()); } catch (e) { toast('Ce fichier n’est pas une sauvegarde FuelLog lisible.', true); return; }
   try {
     const apercu = await importBackup({ donnees, confirmer: false });
-    if (apercu.error) throw new Error(apercu.error);
     const ok = await Encre.confirmer(apercu.message, { titre: 'Restaurer', ok: 'Restaurer', danger: true, detail: 'Une sauvegarde de l’état actuel est faite d’abord.' });
     if (!ok) return;
     const r = await importBackup({ donnees, confirmer: true });
-    if (r.error) throw new Error(r.error);
     toast(r.message);
     memoVehicule(null);
     setTimeout(() => location.reload(), 1500);

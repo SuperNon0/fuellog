@@ -69,3 +69,13 @@ CREATE TABLE IF NOT EXISTS favoris (
     prix_json TEXT DEFAULT '{}',
     PRIMARY KEY (compte_id, id)
 );
+
+-- Vrai nom et position des stations, trouvés sur OpenStreetMap et gardés pour ne pas
+-- les redemander à chaque visite. nom vide = cherchée, sans correspondance.
+CREATE TABLE IF NOT EXISTS stations_osm (
+    id     TEXT PRIMARY KEY,
+    nom    TEXT NOT NULL DEFAULT '',
+    lat    REAL,
+    lng    REAL,
+    vu_le  TEXT NOT NULL DEFAULT (datetime('now'))
+);

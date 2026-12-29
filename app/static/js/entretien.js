@@ -2,7 +2,7 @@
 let entretiens = [];
 let editEntretienId = null;
 
-async function initEntretien() {
+async function initEntretien(arrivee = false) {
   try { if (!entretienTypes.length) await loadTypes(); } catch (e) { /* liste vide */ }
   try { entretiens = await getEntretiens(currentVehicleId); } catch (e) {
     $id('entretien-total').textContent = '';
@@ -10,6 +10,7 @@ async function initEntretien() {
     return;
   }
   renderEntretiens();
+  if (arrivee) Encre.animerEntree($id('entretien-list'));
 }
 
 function renderEntretiens() {
@@ -27,11 +28,11 @@ function renderEntretiens() {
       const url = '/uploads/' + encodeURIComponent(f.filename);
       const image = f.mimetype && f.mimetype.startsWith('image/');
       return `<div class="fl-fic">
-        <a href="${url}" target="_blank" rel="noopener" aria-label="Ouvrir la pièce jointe">${image ? `<img src="${url}" alt="" loading="lazy">` : `${ic('file', 's22')}<span>PDF</span>`}</a>
+        <a href="${url}" target="_blank" rel="noopener" aria-label="Ouvrir la pièce jointe">${image ? `<img src="${url}?mini=1" alt="" loading="lazy">` : `${ic('file', 's22')}<span>PDF</span>`}</a>
         <button type="button" class="fl-fic-x" data-suppr-fichier="${f.id}" aria-label="Retirer cette pièce jointe">${ic('x', 's16')}</button>
       </div>`;
     }).join('');
-    return `<article class="carte fl-ent">
+    return `<article class="carte fl-ent" data-entretien="${e.id}">
       <div class="fl-ent-h">
         <div class="tx"><b>${escapeHtml(e.categorie || 'Entretien')}</b><span>${fd(e.date)}${e.km != null ? ' · ' + nf(e.km) + ' km' : ''}</span></div>
         <span class="fl-ent-cout">${(e.cout || 0) > 0 ? euros(e.cout) : ''}</span>
@@ -83,17 +84,16 @@ async function validerEntretien() {
   try {
     let id = editEntretienId;
     if (id) {
-      const r = await updateEntretien(id, { date, km, categorie, commentaire, cout });
-      if (r && r.error) { toast(r.error, true); return; }
+      await updateEntretien(id, { date, km, categorie, commentaire, cout });
     } else {
       const r = await addEntretien({ date, km, categorie, commentaire, cout, vehicule_id: currentVehicleId });
-      if (r && r.error) { toast(r.error, true); return; }
       id = editEntretienId = r.id;   // si l'envoi d'une facture rate, réessayer ne crée pas un doublon
     }
-    if (files && files.length) await uploadEntretienFichiers(id, files);
+    const { refuses } = files && files.length ? await uploadEntretienFichiers(id, files) : { refuses: [] };
     await fermerFeuille();
     await initEntretien();
-    toast('Entretien enregistré');
+    if (refuses.length) toast(`Entretien enregistré, mais pas ${refuses.join(', ')} : seulement des photos JPG ou PNG, et des PDF.`, true);
+    else toast('Entretien enregistré');
   } catch (e) {
     toast(e.message || "L'enregistrement a échoué.", true);
   }
@@ -103,6 +103,8 @@ async function supprimerEntretien(id) {
   const ok = await Encre.confirmer('Ses pièces jointes seront supprimées aussi.', { titre: 'Supprimer cet entretien ?', ok: 'Supprimer', danger: true });
   if (!ok) return;
   await deleteEntretien(id);
+  const carte = document.querySelector(`[data-entretien="${id}"]`);
+  if (window.Anim && carte) await Anim.retirer(carte);
   await initEntretien();
   toast('Entretien supprimé');
 }

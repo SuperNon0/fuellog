@@ -20,6 +20,7 @@ from .db import get_db, sauvegarder
 from .passerelle import le_kit
 
 COMPTE_PRINCIPAL_ID = 1
+VU_LE_MINUTES = 10      # la dernière visite s'écrit au plus toutes les dix minutes
 log = logging.getLogger(__name__)
 
 
@@ -49,10 +50,16 @@ def _rendre_compte_principal(db, email: str) -> None:
 
 def _compte_de(email: str, nom: str, admin: bool) -> dict:
     """La ligne de cette personne, créée ou mise à jour. En une seule transaction : deux pages
-    ouvertes en même temps ne créent pas deux comptes."""
+    ouvertes en même temps ne créent pas deux comptes. Rien n'est écrit quand rien n'a changé :
+    une simple lecture ne bloque pas la base."""
     db = get_db()
     principal = current_app.config.get("COMPTE_PRINCIPAL", "")
     role = "admin" if admin else "membre"
+    c = db.execute("SELECT *, vu_le > datetime('now', ?) AS recent FROM comptes WHERE email = ?",
+                   (f"-{VU_LE_MINUTES} minutes", email)).fetchone()
+    if c and c["recent"] and c["role"] == role and nom in ("", c["nom"]) \
+            and (email != principal or c["id"] == COMPTE_PRINCIPAL_ID):
+        return {k: c[k] for k in c.keys() if k != "recent"}
     db.execute("BEGIN IMMEDIATE")
     try:
         ligne = db.execute("SELECT id FROM comptes WHERE email = ?", (email,)).fetchone()

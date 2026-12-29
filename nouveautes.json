@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.9.3",
+    "date": "2026-12-27",
+    "titre": "Plus rapide, et une trentaine de défauts en moins",
+    "points": [
+      "FuelLog s'affiche tout de suite avec tes chiffres. Les graphiques et la carte ne se chargent que quand tu les ouvres.",
+      "Les prix des stations arrivent sans attendre leurs vrais noms, avec leur date. Changer de carburant ne remet plus la carte à zéro.",
+      "Tous les pleins en attente s'affichent. Compléter l'un corrige le départ du suivant : les kilomètres ne comptent plus deux fois.",
+      "Une valeur impossible est refusée avec une phrase claire, et un échec ne s'affiche plus comme une réussite.",
+      "Les factures s'affichent en miniature. Dans le PDF, les photos sont droites, entières, et les accents sont justes.",
+      "Les animations viennent toutes de la Passerelle et respectent « Moins d'animations ».",
+      "Avant « Tout effacer » ou la suppression d'un véhicule, une copie de la base est faite."
+    ]
+  },
+  {
     "version": "0.9.2",
     "date": "2026-12-25",
     "titre": "Plus d'échec silencieux",

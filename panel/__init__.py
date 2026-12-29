@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 
 from flask import Flask, jsonify, render_template, request
 
@@ -38,9 +39,15 @@ def empreinte_fichiers() -> str:
 
 
 def _run_overlay_schema(db_module) -> None:
+    """Ajoute les tables métier manquantes, avec une copie de la base juste avant s'il y a déjà des données."""
     with open(os.path.join(ROOT, "app", "schema.sql"), encoding="utf-8") as f:
-        db_module.get_db().executescript(f.read())
-        db_module.get_db().commit()
+        schema = f.read()
+    db = db_module.get_db()
+    manque = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", schema) if not db_module.table_existe(db, t)]
+    if manque and db_module.table_existe(db, "pleins"):
+        db_module.sauvegarder("avant-nouvelle-table")
+    db.executescript(schema)
+    db.commit()
 
 
 def create_app(config_object: type = Config) -> Flask:
@@ -94,6 +101,8 @@ def create_app(config_object: type = Config) -> Flask:
         return resp
 
     def _erreur(code: int, titre: str, texte: str):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": texte}), code
         return render_template("erreur.html", code=code, titre=titre, texte=texte), code
 
     app.register_error_handler(401, lambda e: _erreur(401, "Connexion requise",
@@ -101,4 +110,6 @@ def create_app(config_object: type = Config) -> Flask:
     app.register_error_handler(403, lambda e: _erreur(403, "Accès refusé",
                                "Ton compte n'a pas accès à cette page de FuelLog."))
     app.register_error_handler(404, lambda e: _erreur(404, "Page introuvable", "Cette adresse n'existe pas."))
+    app.register_error_handler(413, lambda e: _erreur(413, "Envoi trop gros",
+                               "C'est trop gros : 64 Mo au plus en un envoi. Envoie tes fichiers en plusieurs fois."))
     return app
