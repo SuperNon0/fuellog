@@ -61,13 +61,13 @@ function renderChartKm(complets) {
     options: baseOptions({ tooltip: bulle(x => nf(x.parsed.y) + ' km') }) }));
 }
 
-function renderChartConso(complets) {
-  const avecConso = complets.filter(p => conso(p) !== null);
-  if (!avecConso.length) return graphe('cL', null);
+function renderChartConso(liste) {
+  const mesures = trajetsDe(liste);
+  if (!mesures.length) return graphe('cL', null);
   const c = couleurs();
-  const vals = avecConso.map(p => Math.round(conso(p) * 10) / 10);
-  const moy = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10;
-  return graphe('cL', () => ({ type: 'line', data: { labels: avecConso.map(p => fd(p.date)), datasets: [
+  const vals = mesures.map(t => Math.round(t.conso * 10) / 10);
+  const moy = Math.round(moyennes(liste).conso * 10) / 10;
+  return graphe('cL', () => ({ type: 'line', data: { labels: mesures.map(t => fd(t.p.date)), datasets: [
     { data: vals, ...courbe(c.acc), pointRadius: 4, pointBackgroundColor: vals.map(v => v > moy * 1.15 ? c.danger : v < moy * .85 ? c.ok : c.acc) },
     { data: Array(vals.length).fill(moy), borderColor: c.texte, borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false },
   ] }, options: baseOptions({ tooltip: bulle(x => x.datasetIndex === 0 ? nf(x.parsed.y, 1) + ' L/100 km' : 'Moyenne ' + nf(moy, 1) + ' L/100 km') }) }));

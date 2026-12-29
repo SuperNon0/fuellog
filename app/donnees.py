@@ -20,9 +20,10 @@ from flask import current_app
 from panel.comptes import COMPTE_PRINCIPAL_ID, compte_courant
 from panel.db import get_db, sauvegarder
 
-from .metier import EXTENSIONS, one, rows, uploads_dir
+from .metier import EXTENSIONS, numero_station, one, rows, uploads_dir
 
 LISTES = ("vehicules", "types_entretien", "pleins", "entretiens", "favoris", "entretien_fichiers")
+AJOUTS = ("rappels", "pneus", "stations_places")      # depuis la 0.10.0 : absents d'une sauvegarde plus ancienne
 
 
 def _compte_id() -> int:
@@ -45,6 +46,7 @@ def exporter() -> dict:
         fichiers.append(f)
     return {"app": "fuellog", "version": 2, "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             **{t: rows(f"SELECT * FROM {t} WHERE compte_id=?", (me,)) for t in LISTES[:-1]},
+            **{t: rows(f"SELECT * FROM {t} WHERE compte_id=?", (me,)) for t in AJOUTS},
             "entretien_fichiers": fichiers}
 
 
@@ -93,7 +95,10 @@ def _verifier(b) -> dict:
     if not isinstance(b, dict) or b.get("app") != "fuellog" or not isinstance(b.get("pleins"), list):
         raise ValueError("Ce fichier n'est pas une sauvegarde de FuelLog.")
     propre = {}
-    for t in LISTES:
+    for t in LISTES + AJOUTS:
+        if t in AJOUTS and b.get(t) is None:
+            propre[t] = None          # sauvegarde d'avant : ce que la personne a aujourd'hui reste
+            continue
         liste = b.get(t) or []
         if not isinstance(liste, list) or not all(isinstance(x, dict) for x in liste):
             raise ValueError("Ce fichier de FuelLog est abîmé.")
@@ -151,11 +156,12 @@ def _remplacer(db, me: int, b: dict, ecrits: list[str]) -> None:
 
     for p in b["pleins"]:
         db.execute("INSERT INTO pleins (compte_id,vehicule_id,date,type,kmDepart,kmTotal,estimPlein,estimRestante,"
-                   "total,litres,prixL,station,estPlein) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "total,litres,prixL,station,estPlein,station_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (me, v_neuf.get(p.get("vehicule_id"), premier), _date(p.get("date")), _texte(p.get("type")),
                     _nombre(p.get("kmDepart")), _nombre(p.get("kmTotal")), _nombre(p.get("estimPlein")),
                     _nombre(p.get("estimRestante")), _nombre(p.get("total")) or 0, _nombre(p.get("litres")) or 0,
-                    _nombre(p.get("prixL")) or 0, _texte(p.get("station")), 1 if p.get("estPlein", 1) else 0))
+                    _nombre(p.get("prixL")) or 0, _texte(p.get("station")), 1 if p.get("estPlein", 1) else 0,
+                    numero_station(p.get("station_id"))))
 
     e_neuf = {}
     for e in b["entretiens"]:
@@ -192,3 +198,27 @@ def _remplacer(db, me: int, b: dict, ecrits: list[str]) -> None:
                    "VALUES (?,?,?,?,?,?,?,?)",
                    (_texte(f.get("id")), me, _texte(f.get("nom")), _texte(f.get("adresse")), _nombre(f.get("lat")),
                     _nombre(f.get("lng")), _texte(f.get("ville")), _prix_json(f)))
+
+    for t in ("rappels", "pneus"):
+        if b[t] is None:                 # gardés : ils suivent leur véhicule, qui a changé de numéro
+            for r in rows(f"SELECT id, vehicule_id FROM {t} WHERE compte_id=?", (me,)):
+                db.execute(f"UPDATE {t} SET vehicule_id=? WHERE id=?", (v_neuf.get(r["vehicule_id"], premier), r["id"]))
+        else:
+            db.execute(f"DELETE FROM {t} WHERE compte_id=?", (me,))
+    for r in b["rappels"] or []:
+        db.execute("INSERT INTO rappels (compte_id,vehicule_id,nom,date_prevue,km_prevu,tous_les_mois,tous_les_km,fait_le,"
+                   "fait_km,actif) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (me, v_neuf.get(r.get("vehicule_id"), premier), _texte(r.get("nom")) or "Rappel",
+                    _date(r["date_prevue"]) if r.get("date_prevue") else None, _nombre(r.get("km_prevu")),
+                    _nombre(r.get("tous_les_mois")), _nombre(r.get("tous_les_km")),
+                    _date(r["fait_le"]) if r.get("fait_le") else None, _nombre(r.get("fait_km")), 1 if r.get("actif", 1) else 0))
+    for p in b["pneus"] or []:
+        db.execute("INSERT INTO pneus (compte_id,vehicule_id,position,marque,pose_le,pose_km,cout,retire_le,retire_km) "
+                   "VALUES (?,?,?,?,?,?,?,?,?)",
+                   (me, v_neuf.get(p.get("vehicule_id"), premier), _texte(p.get("position")), _texte(p.get("marque")),
+                    _date(p.get("pose_le")), _nombre(p.get("pose_km")) or 0, _nombre(p.get("cout")) or 0,
+                    _date(p["retire_le"]) if p.get("retire_le") else None, _nombre(p.get("retire_km"))))
+    for s in b["stations_places"] or []:
+        if numero_station(s.get("id")) and _nombre(s.get("lat")) is not None and _nombre(s.get("lng")) is not None:
+            db.execute("INSERT OR REPLACE INTO stations_places (compte_id,id,lat,lng) VALUES (?,?,?,?)",
+                       (me, numero_station(s["id"]), _nombre(s["lat"]), _nombre(s["lng"])))

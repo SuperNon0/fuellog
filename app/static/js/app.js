@@ -1,31 +1,8 @@
-let data = [];
+/* FuelLog : les écrans Historique et Statistiques, et le démarrage. */
+let data = [];           // les pleins du véhicule affiché
+let faits = {};          // leurs trajets (calculs.js), refaits à chaque lecture
+function poserPleins(liste) { data = liste; faits = trajets(liste); }
 let openId = null, editId = null;
-
-// ---- UTILITAIRES ----
-function fd(d) { const [y, m, j] = d.split('-'); return `${j}/${m}/${y}`; }
-function labelType(t) { return t === 'SP95' ? 'SP95/E10' : t; }
-function kmParcourus(p) { return (p.kmTotal != null && p.kmDepart != null) ? p.kmTotal - p.kmDepart : null; }
-function estUnPlein(p) { return p.estPlein !== 0; }
-function precision(p) {
-  if (p.kmTotal == null || p.estimRestante == null || !p.estimPlein || !p.kmDepart) return null;
-  const k = kmParcourus(p); if (!k || k <= 0) return null;
-  return (k + p.estimRestante) / p.estimPlein;
-}
-// Précision : 100 % = exact. À 5 points près = fiable, à 15 points près = correct, au-delà = à surveiller,
-// que la voiture annonce trop (moins de 100 %) ou pas assez (plus de 100 %).
-function precClass(pct) { const ecart = Math.abs(100 - pct); return ecart <= 5 ? 'ok' : ecart <= 15 ? 'moyen' : 'bas'; }
-// Conso / coût au 100 : uniquement pour un vrai plein (un ajout partiel fausserait le calcul)
-function conso(p) { if (!estUnPlein(p)) return null; if (!p.litres || p.litres <= 0) return null; const km = kmParcourus(p); if (!km || km <= 0) return null; return (p.litres / km) * 100; }
-function coutKm(p) { if (!estUnPlein(p)) return null; const km = kmParcourus(p); if (!km || km <= 0 || !p.total) return null; return (p.total / km) * 100; }
-// Autonomie réelle observée du plein : distance parcourue + ce que l'ODB annonçait comme restant
-function autonomieReelle(p) { const k = kmParcourus(p); if (k == null || k <= 0 || p.estimRestante == null) return null; return k + p.estimRestante; }
-function litresPlein(p) { if (p.litres > 0) return p.litres; if (p.total > 0 && p.prixL > 0) return p.total / p.prixL; return null; }
-function consoMoyenne() { const vals = data.filter(p => p.kmTotal !== null).map(p => conso(p)).filter(v => v != null); return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null; }
-function autonomie(p, cm) { const l = litresPlein(p); if (!l || !cm) return null; return l / cm * 100; }
-function joursMoyen(arr) { if (arr.length < 2) return null; const sorted = [...arr].sort((a, b) => new Date(a.date) - new Date(b.date)); let total = 0, n = 0; for (let i = 1; i < sorted.length; i++) { const d = (new Date(sorted[i].date) - new Date(sorted[i - 1].date)) / 86400000; if (d > 0) { total += d; n++; } } return n > 0 ? Math.round(total / n) : null; }
-function coutAnnuelProjecte(arr) { if (arr.length < 2) return null; const sorted = [...arr].sort((a, b) => new Date(a.date) - new Date(b.date)); const nbJours = (new Date(sorted[sorted.length - 1].date) - new Date(sorted[0].date)) / 86400000; if (nbJours < 14) return null; const dep = arr.reduce((s, p) => s + p.total, 0); return Math.round(dep / nbJours * 365); }
-// Nombre de mois couverts par les données (du 1er au dernier plein, inclus).
-function moisSpan(arr) { if (!arr || !arr.length) return 0; const ds = arr.map(p => new Date(p.date)).filter(d => !isNaN(d)); if (!ds.length) return 0; const min = new Date(Math.min(...ds)), max = new Date(Math.max(...ds)); return (max.getFullYear() - min.getFullYear()) * 12 + (max.getMonth() - min.getMonth()) + 1; }
 
 // ---- NAVIGATION (une ancre par écran ; le hub dessine la barre et allume le menu) ----
 const PAGES = ['historique', 'stats', 'stations', 'entretien', 'estimation', 'precision'];
@@ -80,7 +57,9 @@ async function switchVehicle(id) {
 // ---- DONNÉES ----
 let chargeLe = 0;
 async function loadData() {
-  data = await getPleins(currentVehicleId);
+  const [p, r] = await Promise.all([getPleins(currentVehicleId), getRappels()]);
+  poserPleins(p);
+  rappels = r;
   chargeLe = Date.now();
   refreshAll();
 }
@@ -92,14 +71,14 @@ async function relireAuRetour() {
   chargeLe = Date.now();
   const vehicule = currentVehicleId;
   try {
-    const [v, p] = await Promise.all([getVehicules(), getPleins(vehicule)]);
+    const [v, p, r] = await Promise.all([getVehicules(), getPleins(vehicule), getRappels()]);
     if (feuilleActive() || vehicule !== currentVehicleId) return;
     if (JSON.stringify(v) !== JSON.stringify(vehicules)) {
       poserVehicules(v);
       renderVehiculeSelect();
       if (currentVehicleId !== vehicule) { await loadData(); return; }
     }
-    if (JSON.stringify(p) !== JSON.stringify(data)) { data = p; refreshAll(); }
+    if (JSON.stringify([p, r]) !== JSON.stringify([data, rappels])) { poserPleins(p); rappels = r; refreshAll(); }
     if (pageCourante() === 'entretien') initEntretien();
   } catch (e) { /* pas de réseau : ce qui est affiché reste */ }
 }
@@ -108,6 +87,7 @@ function refreshAll() {
   renderHistorique();
   updateMiniStats();
   updateBadge();
+  renderRappels();
   const page = pageCourante();
   if (page === 'stats') renderStats();
   if (page === 'precision') renderPrecision(data);
@@ -125,7 +105,7 @@ function carteAttente(p) {
       <span class="fl-point" aria-hidden="true"></span>
       <div class="fl-attente-t">
         <b>${fd(p.date)} ${tagCarbu(p.type)}${estP ? '' : ' <span class="fl-tag ajout">Ajout</span>'}</b>
-        <small>${estP ? 'Plein' : 'Ajout'} en attente : la phase 2 est à compléter au prochain plein</small>
+        <small>${estP ? 'Plein' : 'Ajout'} en cours : il se fermera avec le compteur de ton prochain plein</small>
       </div>
     </div>
     <div class="fl-attente-d">
@@ -145,7 +125,7 @@ function carteAttente(p) {
 /* Les douze chiffres d'un plein : écrits quand on déplie sa ligne, pas avant (des centaines de lignes restent légères). */
 function detailPlein(p) {
   const km = kmParcourus(p), pr = precision(p), pct = pr ? Math.round(pr * 100) : null;
-  const c = conso(p), ck = coutKm(p), au = autonomie(p, consoMoyenne()), ar = autonomieReelle(p);
+  const t = faits[p.id], c = t ? t.conso : null, ck = t ? t.cout : null, au = autonomie(p, consoMoyenne()), ar = autonomieReelle(p);
   const ligne = (k, v) => `<div><span class="lbl-mono">${k}</span><b>${v}</b></div>`;
   return `<div class="fl-grille">
       ${ligne('Km de départ', p.kmDepart ? nf(p.kmDepart) : '—')}
@@ -156,7 +136,7 @@ function detailPlein(p) {
       ${ligne('Précision ODB', pct !== null ? `<span class="fl-prec ${precClass(pct)}">${pct} %</span>` : '—')}
       ${ligne('Litres', p.litres > 0 ? nf(p.litres, 2) + ' L' : '—')}
       ${ligne('Prix au litre', p.prixL > 0 ? nf(p.prixL, 3) + ' €' : '—')}
-      ${ligne('Consommation', c !== null ? nf(c, 1) + ' L/100' : '—')}
+      ${ligne('Consommation ' + aide('Consommation', t ? `Depuis ton plein complet d'avant : ${nf(t.litres, 2)} L remis pour ${nf(t.km)} km. Les ajouts entre les deux comptent.` : 'Elle se mesure entre deux pleins complets qui se suivent. Ici, il manque un plein, des litres ou un kilométrage.'), c !== null ? nf(c, 1) + ' L/100' : '—')}
       ${ligne('Coût aux 100 km', ck !== null ? euros(ck) : '—')}
       ${ligne('Autonomie estimée', au !== null ? nf(au) + ' km' : '—')}
       ${ligne('Autonomie réelle', ar !== null ? nf(ar) + ' km' : '—')}
@@ -174,6 +154,7 @@ function remplirDetail(details) {
 
 function renderHistorique() {
   // Une carte par entrée en attente de phase 2 (plein OU ajout), la plus ancienne d'abord : c'est la première à compléter.
+  renderAnomalie();
   $id('phase1-liste').innerHTML = data.filter(p => p.kmTotal === null).map(carteAttente).join('');
 
   // Entrées complètes (plein ou ajout), de la plus récente à la plus ancienne
@@ -182,7 +163,7 @@ function renderHistorique() {
   $id('btn-tout-effacer').hidden = !data.length;
   if (!complets.length) {
     liste.classList.remove('liste-r');
-    liste.innerHTML = `<div class="vide">${ic('fuel')}<b>Aucun plein complet pour l'instant</b><span>Enregistre un plein, puis complète sa phase 2 au plein suivant.</span><button type="button" class="btn sm pri" data-action="nouveau-plein">${ic('plus', 's16')}Nouveau plein</button></div>`;
+    liste.innerHTML = `<div class="vide">${ic('fuel')}<b>Aucun plein complet pour l'instant</b><span>Au plein suivant, le compteur fermera celui-ci tout seul.</span><button type="button" class="btn sm pri" data-action="nouveau-plein">${ic('plus', 's16')}Nouveau plein</button></div>`;
     return;
   }
   liste.classList.add('liste-r');
@@ -199,110 +180,23 @@ function renderHistorique() {
   }).join('');
 }
 
+/* La voiture boit plus que d'habitude : une carte, jusqu'à ce qu'on dise « Vu » (elle revient si ça dure). */
+function renderAnomalie() {
+  const boite = $id('anomalie'), a = anomalie(data);
+  if (!a || memoire.lire('anomalie_vue') === a.id) { boite.innerHTML = ''; return; }
+  boite.innerHTML = `<div class="carte fl-avis alerte">
+    <span class="li-ic">${ic('alert')}</span>
+    <div class="tx"><b>Ta voiture boit plus que d'habitude ${aide('Que vérifier ?', 'La pression des pneus, le filtre à air, un frein qui frotte, un coffre chargé ou des barres de toit. Le froid et les petits trajets font aussi monter la consommation.')}</b>
+      <span>${nf(a.maintenant, 1)} L/100 sur tes 3 derniers pleins, au lieu de ${nf(a.habitude, 1)} (+${a.pct} %)</span></div>
+    <button type="button" class="btn sm" data-anomalie-vue="${a.id}">Vu</button>
+  </div>`;
+}
+
 // ---- PASTILLE « EN ATTENTE » ----
 let pastilleAffichee = 0;
 function updateBadge() {
   const n = data.filter(p => p.kmTotal === null).length;
   if (n !== pastilleAffichee) Commun.pastille('historique', pastilleAffichee = n);
-}
-
-// ---- KM AUTO ----
-function dernierKm() { const last = data.length ? data[data.length - 1] : null; return last ? (last.kmTotal ?? last.kmDepart) : null; }
-function refreshKmNotice() {
-  const notice = $id('km-notice'); if (!notice) return;
-  const km = dernierKm();
-  if (km) { notice.hidden = false; $id('km-notice-val').textContent = nf(km); $id('km-manual').hidden = true; }
-  else { notice.hidden = true; $id('km-manual').hidden = false; }
-}
-
-// ---- NOUVEAU PLEIN ----
-function openSaisie() {
-  ouvrirFeuille('tpl-saisie', 'Nouveau plein');
-  $id('f-date').value = aujourdhui();
-  const carb = CONTEXTE.carburant === 'E10' || CONTEXTE.carburant === 'SP95' ? 'SP95' : CONTEXTE.carburant;
-  if ([...$id('f-type').options].some(o => o.value === carb)) $id('f-type').value = carb;
-  refreshKmNotice();
-  updateStationDropdown();
-  rafraichirPrixFavoris();      // les prix du jour arrivent pendant qu'on remplit
-  $id('f-type').addEventListener('change', onFuelChange);
-  $id('f-station-select').addEventListener('change', (e) => onStationSelect(e.target));
-  $id('btn-prix-ok').addEventListener('click', confirmerPrix);
-  $id('btn-prix-non').addEventListener('click', refuserPrix);
-  $id('btn-enregistrer-plein').addEventListener('click', (e) => Encre.occupe(e.currentTarget, ajouterPhase1));
-}
-
-// ---- SÉLECTION STATION ----
-// Carburant du plein → clés de prix à tenter (le formulaire groupe SP95/E10).
-function fuelPriceKeys(fType) { return fType === 'SP95' ? ['E10', 'SP95'] : [fType]; }
-function onStationSelect(sel) {
-  const opt = sel.options[sel.selectedIndex];
-  const manualField = $id('f-station-manual');
-  const prixConfirm = $id('prix-confirm');
-  if (sel.value === 'autre') { manualField.hidden = false; prixConfirm.hidden = true; $id('f-station-manual-input').focus(); return; }
-  manualField.hidden = true;
-  let prix = null;
-  if (sel.value && opt.dataset.prix) {
-    let map = {};
-    try { map = JSON.parse(opt.dataset.prix); } catch (e) { map = {}; }
-    if (typeof map === 'number') { prix = map; }
-    else if (map && typeof map === 'object') {
-      for (const k of fuelPriceKeys($id('f-type').value)) { if (map[k] > 0) { prix = map[k]; break; } }
-      if (prix === null) { const first = Object.values(map).find(v => v > 0); if (first) prix = first; }
-    }
-  }
-  if (prix) {
-    $id('f-prixL').value = Number(prix).toFixed(3);
-    $id('prix-confirm-val').textContent = nf(prix, 3) + ' €/L';
-    $id('prix-confirm-val').dataset.v = prix;
-    $id('prix-confirm-maj').textContent = prixDuJour(opt.dataset.maj, $id('f-type').value);
-    prixConfirm.hidden = false;
-  } else { prixConfirm.hidden = true; }
-}
-/* D'où vient le prix proposé : sa date si la station l'a donnée. */
-function prixDuJour(majJson, carburant) {
-  const maj = JSON.parse(majJson || '{}');
-  const cle = fuelPriceKeys(carburant).find(k => maj[k]);
-  return cle ? 'Prix de la station · ' + ilYA(maj[cle]) : 'Dernier prix connu de la station';
-}
-function onFuelChange() {
-  const sel = $id('f-station-select');
-  if (sel && sel.value && sel.value !== 'autre') onStationSelect(sel);
-}
-function confirmerPrix() {
-  const val = parseFloat($id('prix-confirm-val').dataset.v);
-  $id('f-prixL').value = val.toFixed(3);
-  $id('prix-confirm').hidden = true;
-  toast('Prix appliqué : ' + nf(val, 3) + ' €/L');
-}
-function refuserPrix() {
-  $id('prix-confirm').hidden = true;
-  $id('f-prixL').value = '';
-  $id('f-prixL').focus();
-}
-
-// ---- PHASE 1 ----
-async function ajouterPhase1() {
-  const date = $id('f-date').value;
-  const type = $id('f-type').value;
-  const estim = parseFloat($id('f-estim').value) || null;
-  const total = parseFloat($id('f-total').value) || 0;
-  const litres = parseFloat($id('f-litres').value) || 0;
-  const prixL = parseFloat($id('f-prixL').value) || 0;
-  if (!date) { toast('Renseigne la date.', true); return; }
-  const sel = $id('f-station-select');
-  let station = '';
-  if (sel.value === 'autre') station = $id('f-station-manual-input').value.trim();
-  else if (sel.value) station = sel.options[sel.selectedIndex].dataset.nom || '';
-  let kmDepart = dernierKm();
-  if (kmDepart === null) {
-    kmDepart = parseInt($id('f-km-depart').value);
-    if (isNaN(kmDepart)) { toast('Renseigne le kilométrage de départ.', true); return; }
-  }
-  const estPlein = $id('f-est-plein').checked ? 1 : 0;
-  await addPlein({ date, type, kmDepart, kmTotal: null, estimPlein: estim, estimRestante: null, total, litres, prixL, station, vehicule_id: currentVehicleId, estPlein });
-  await fermerFeuille();
-  await loadData();
-  toast(estPlein ? 'Plein enregistré : phase 2 au prochain plein' : 'Ajout enregistré');
 }
 
 // ---- PHASE 2 ----
@@ -369,6 +263,8 @@ async function validerEdit() {
     kmTotal: val('e-km-total') !== '' ? parseInt(val('e-km-total')) : null,
     estimPlein: val('e-estim-plein') !== '' ? parseFloat(val('e-estim-plein')) : null,
     estimRestante: val('e-estim-restante') !== '' ? parseFloat(val('e-estim-restante')) : null,
+    // Un autre nom : ce n'est plus forcément la même station officielle.
+    station_id: val('e-station').trim() === (data.find(x => x.id === id)?.station || '') ? data.find(x => x.id === id).station_id : null,
     total: parseFloat(val('e-total')) || 0, litres: parseFloat(val('e-litres')) || 0,
     prixL: parseFloat(val('e-prixL')) || 0, station: val('e-station').trim(),
     estPlein: $id('e-est-plein').checked ? 1 : 0,
@@ -426,10 +322,9 @@ function renderStats() {
   $id('st-litres').textContent = totL > 0 ? nf(totL, 1) : '—';
   $id('st-prixmoy').textContent = pMoy > 0 ? nf(pMoy, 3) : '—';
   $id('st-km').textContent = kmTot > 0 ? nf(kmTot) : '—';
-  const consoVals = complets.filter(p => conso(p) !== null).map(p => conso(p));
-  const coutVals = complets.filter(p => coutKm(p) !== null).map(p => coutKm(p));
-  $id('st-conso').textContent = consoVals.length ? nf(consoVals.reduce((a, b) => a + b, 0) / consoVals.length, 1) : '—';
-  $id('st-cout').textContent = coutVals.length ? nf(coutVals.reduce((a, b) => a + b, 0) / coutVals.length, 2) : '—';
+  const moy = moyennes(fdata);
+  $id('st-conso').textContent = moy.conso ? nf(moy.conso, 1) : '—';
+  $id('st-cout').textContent = moy.cout ? nf(moy.cout, 2) : '—';
   $id('st-jours').textContent = joursMoyen(fdata.filter(estUnPlein)) || '—';
   const proj = coutAnnuelProjecte(fdata);
   $id('st-proj').textContent = proj ? nf(proj) : '—';
@@ -443,15 +338,16 @@ function renderStats() {
   $id('s-dep-moy').textContent = pleins.length ? nf(pleins.reduce((s, p) => s + p.total, 0) / pleins.length, 2) : '—';
   const precVals = complets.map(precision).filter(v => v && v > 0 && v < 3);
   $id('s-prec').textContent = precVals.length ? Math.round(precVals.reduce((a, b) => a + b, 0) / precVals.length * 100) + ' %' : '—';
-  renderChartDepense(fdata); renderChartPrix(fdata); renderChartKm(complets); renderChartConso(complets); renderChartMensuel(fdata);
+  renderChartDepense(fdata); renderChartPrix(fdata); renderChartKm(complets); renderChartConso(fdata); renderChartMensuel(fdata);
 }
 
 // ---- ACTIONS (délégation) ----
 function brancherActions() {
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-action], [data-phase2], [data-edit-plein], [data-suppr-plein], .fl-plein > summary');
+    const t = e.target.closest('[data-action], [data-phase2], [data-edit-plein], [data-suppr-plein], [data-anomalie-vue], .fl-plein > summary');
     if (!t) return;
     if (t.dataset.action === 'nouveau-plein') { e.preventDefault(); Encre.Couches.fermerTout().then(openSaisie); }
+    else if (t.dataset.anomalieVue) { memoire.ecrire('anomalie_vue', Number(t.dataset.anomalieVue)); renderAnomalie(); }
     else if (t.localName === 'summary') remplirDetail(t.parentElement);
     else if (t.dataset.phase2) ouvrirPhase2(Number(t.dataset.phase2));
     else if (t.dataset.editPlein) ouvrirEdit(Number(t.dataset.editPlein));
@@ -459,6 +355,7 @@ function brancherActions() {
   });
   $id('btn-tout-effacer').addEventListener('click', clearAll);
   $id('stats-year').addEventListener('change', renderStats);
+  $id('btn-annee').addEventListener('click', ouvrirAnnee);
   $id('vehicule-select').addEventListener('change', (e) => switchVehicle(e.target.value));
   document.addEventListener('visibilitychange', relireAuRetour);
   // Les graphiques et la carte reprennent les couleurs du thème quand il change.
@@ -473,21 +370,26 @@ function brancherActions() {
 // ---- DÉMARRAGE ----
 /* Les données de départ sont dans la page (CONTEXTE.depart) : l'écran s'affiche complet, sans rien demander. */
 function initApp() {
-  const { vehicules: liste, types, favoris, pleins } = CONTEXTE.depart;
+  const { vehicules: liste, types, favoris, pleins, rappels: rappelsDepart } = CONTEXTE.depart;
   poserVehicules(liste);
   entretienTypes = types;
   stationsFavoris = favoris;
-  data = pleins.filter(p => p.vehicule_id === currentVehicleId);
+  poserPleins(pleins.filter(p => p.vehicule_id === currentVehicleId));
+  rappels = rappelsDepart;
   chargeLe = Date.now();
   brancherActions();
   brancherStations();
   brancherEntretien();
+  brancherRappels();
+  brancherEnvois();
   renderVehiculeSelect();
   addEventListener('hashchange', changementAdresse);
   corrigerAdresse();
   renderHistorique();
   updateMiniStats();
   updateBadge();
+  renderRappels();
   montrerPage();
+  envoyerAttente();
 }
 document.addEventListener('DOMContentLoaded', initApp);

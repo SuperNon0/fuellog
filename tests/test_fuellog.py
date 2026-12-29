@@ -176,15 +176,16 @@ def test_ancienne_base_rien_ne_se_perd(ouvrir, tmp_path):
         data = tmp_path / f"copie{i}"
         shutil.copytree(source, data)
         db = sqlite3.connect(data / "fuellog.db")
-        avant = {t: db.execute(f"SELECT * FROM {t} ORDER BY id").fetchall() for t in TABLES}
+        colonnes = {t: ", ".join(c[1] for c in db.execute(f"PRAGMA table_info({t})")) for t in TABLES}
+        avant = {t: db.execute(f"SELECT {colonnes[t]} FROM {t} ORDER BY id").fetchall() for t in TABLES}
         neuve = not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'comptes'").fetchone()
         db.close()
         assert len(avant["pleins"]) > 10
         s = ouvrir(data)
         for a in ("/", "/parametres"):
             assert s.c.get(a, headers=s.qui(NOE, True)).status_code == 200
-        apres = {t: s.sql(f"SELECT * FROM {t} ORDER BY id") for t in TABLES}
-        assert apres == avant, source
+        apres = {t: s.sql(f"SELECT {colonnes[t]} FROM {t} ORDER BY id") for t in TABLES}
+        assert apres == avant, source                    # une colonne de plus peut arriver, jamais une valeur changée
         for t in TABLES:
             assert s.compte(t) == len(avant[t]), (source, t)
         for (nom,) in s.sql("SELECT filename FROM entretien_fichiers"):
@@ -299,7 +300,7 @@ def test_outils_claude(claude):
     noe, lea = pour(NOE), pour(LEA)
     noms = {o["name"] for o in noe()}
     assert noms == {"site", "voir_vehicules", "voir_pleins", "statistiques", "voir_entretiens", "prix_stations",
-                    "ajouter_plein", "completer_plein", "ajouter_entretien"}
+                    "ajouter_plein", "completer_plein", "ajouter_entretien", "voir_rappels", "ajouter_rappel", "rappel_fait"}
     assert len(noe("voir_vehicules")["vehicules"]) == 2
     assert noe("voir_pleins")["nombre"] == 12 and lea("voir_pleins")["nombre"] == 0
     assert noe("statistiques", vehicule_id=1)["vehicule"] == "Clio"
@@ -316,7 +317,8 @@ def test_outils_claude(claude):
 
 @pytest.mark.parametrize("args", [{"total": -3}, {"total": 0}, {"total": True}, {"total": "50"}, {"total": 60, "date": "hier"},
                                   {"total": 60, "date": "2999-01-01"}, {"total": 60, "carburant": "eau"},
-                                  {"total": 60, "vehicule_id": 999}, {"total": 60, "km_depart": 1.5}, {}])
+                                  {"total": 60, "vehicule_id": 999}, {"total": 60, "compteur": 8300.5}, {"total": 60, "compteur": 7600},
+                                  {"total": 60, "litres": 30, "prix_litre": 1.5}, {}])
 def test_claude_valeurs_refusees(claude, args):
     s, pour = claude
     assert "ERREUR" in pour(NOE)("ajouter_plein", **{"vehicule_id": 1, **args})
@@ -327,7 +329,7 @@ def test_claude_pas_chez_les_autres(claude):
     s, pour = claude
     lea = pour(LEA)
     assert "ERREUR" in lea("voir_pleins", vehicule_id=1)
-    assert "ERREUR" in lea("ajouter_plein", vehicule_id=1, total=20, km_depart=5)
+    assert "ERREUR" in lea("ajouter_plein", vehicule_id=1, total=20, compteur=5)
     assert "ERREUR" in lea("completer_plein", plein_id=1011, km_total=99999, autonomie_restante=5)
     assert s.compte("pleins") == 12
 

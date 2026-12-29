@@ -10,7 +10,8 @@ async function initEntretien(arrivee = false) {
     return;
   }
   renderEntretiens();
-  if (arrivee) Encre.animerEntree($id('entretien-list'));
+  if (arrivee) [$id('entretien-list'), $id('rappels-liste')].filter(e => e.offsetParent).forEach(e => Encre.animerEntree(e));
+  if (!$id('e-tab-pneus').hidden) renderPneus();
 }
 
 function renderEntretiens() {

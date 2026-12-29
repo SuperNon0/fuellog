@@ -17,8 +17,8 @@ function renderPrecision(liste, arrivee = false) {
   if (!precData.length) {
     $id('gauge-pct').textContent = '—';
     cercle.style.strokeDashoffset = 233;
-    $id('prec-desc').textContent = "Complète la phase 2 d'un plein pour voir l'analyse.";
-    $id('prec-table').innerHTML = `<div class="vide">${ic('target')}<b>Pas encore de données</b><span>Il faut au moins un plein avec sa phase 2.</span></div>`;
+    $id('prec-desc').textContent = "L'analyse arrive dès qu'un plein est fermé par le suivant.";
+    $id('prec-table').innerHTML = `<div class="vide">${ic('target')}<b>Pas encore de données</b><span>Il faut l'autonomie après le plein, puis celle d'avant le suivant.</span></div>`;
     renderChartPrecision([]);
     return;
   }

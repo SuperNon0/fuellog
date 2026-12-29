@@ -1,6 +1,7 @@
 /* FuelLog : stations proches (prix officiels + OpenStreetMap), carte et favoris. */
 let stationsData = [];
 let stationsFavoris = [];
+let stationsIci = [];              // autour de la personne, pendant qu'elle saisit un plein
 let stationsVisible = 5;
 let stationsFilter = CONTEXTE.carburant;
 let stationsSort = 'distance';
@@ -92,7 +93,7 @@ function prixTags(prix) {
 function carteStation(s, { meilleur = false, favori = false, vueFavoris = false } = {}) {
   const prix = s.prix ? s.prix[stationsFilter] : null;
   const maj = prix && s.maj && s.maj[stationsFilter];
-  const sous = [vueFavoris ? escapeHtml(s.adresse || '') : nf(s.dist, 1) + ' km', maj ? 'prix mis à jour ' + escapeHtml(ilYA(maj)) : '']
+  const sous = [vueFavoris ? escapeHtml(s.adresse || '') : `${s.precise ? '' : 'environ '}${nf(s.dist, 1)} km`, maj ? 'prix mis à jour ' + escapeHtml(ilYA(maj)) : '']
     .filter(Boolean).join(' · ');
   return `<article class="carte fl-station${favori ? ' fav' : ''}" id="${vueFavoris ? 'f' : 's'}-card-${escapeHtml(s.id)}">
     <div class="fl-station-h">
@@ -105,7 +106,8 @@ function carteStation(s, { meilleur = false, favori = false, vueFavoris = false 
       ${vueFavoris ? '' : `<button type="button" class="btn xs" data-st="voir">${ic('map', 's16')}Carte</button>`}
       <button type="button" class="btn xs" data-st="waze">${ic('compass', 's16')}Waze</button>
       <button type="button" class="btn xs" data-st="copier">${ic('copy', 's16')}Adresse</button>
-      ${vueFavoris ? `<button type="button" class="btn xs" data-st="renommer">${ic('edit', 's16')}Renommer</button>` : `<button type="button" class="btn xs" data-st="gps">${ic('pin', 's16')}GPS</button>`}
+      ${prix ? `<button type="button" class="btn xs" data-st="simuler">${ic('calc', 's16')}Simuler</button>` : ''}
+      ${vueFavoris ? `<button type="button" class="btn xs" data-st="renommer">${ic('edit', 's16')}Renommer</button>` : `<button type="button" class="btn xs" data-st="placer">${ic('pin', 's16')}Placer</button>`}
     </div>
   </article>`;
 }
@@ -160,7 +162,7 @@ async function renderStationsMap() {
   } catch (e) { toast(e.message, true); return; }
   if (!stationsMap) {
     stationsMap = L.map('stations-map', { zoomControl: true });
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© Contributeurs OpenStreetMap', maxZoom: 19 }).addTo(stationsMap);
     stationsCalque = L.layerGroup().addTo(stationsMap);
     maPosition = L.circleMarker([userLat, userLng], { radius: 9, weight: 2, fillOpacity: 1 }).addTo(stationsMap)
       .bindPopup('<div class="fl-pop"><b>Point de recherche</b></div>');
@@ -255,10 +257,10 @@ function initMapResize() {
 }
 
 // ---- ACTIONS ----
-function trouverStation(id) { return stationsData.find(s => s.id === id) || stationsFavoris.find(s => s.id === id); }
+function trouverStation(id) { return [stationsIci, stationsData, stationsFavoris].flatMap(l => l).find(s => s.id === id); }
 
 function openWazeStation(s) {
-  if (!s.lat || !s.lng) { toast('Coordonnées GPS manquantes : touche « GPS » d’abord.', true); return; }
+  if (!s.lat || !s.lng) { toast('Cette station n’a pas de position : touche « Placer » d’abord.', true); return; }
   const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
   window.open(mobile ? `waze://ul?ll=${s.lat},${s.lng}&navigate=yes&zoom=17` : `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`, '_blank', 'noopener');
 }
@@ -325,23 +327,116 @@ async function renommerFavori(id) {
   updateStationDropdown();
 }
 
-async function fixGPS(id, btn) {
-  const s = stationsData.find(x => x.id === id);
+/* Placer une station au bon endroit : en y étant, ou d'un appui sur la carte. Gardé pour ce compte. */
+function ouvrirPlacer(id) {
+  const s = trouverStation(id);
   if (!s) return;
-  const essais = [[s.nom, s.adresse, s.ville].filter(Boolean).join(', '), [s.nom, s.ville].filter(Boolean).join(' ')];
-  let trouve = null;
-  for (const q of essais) {
-    if (!q.trim()) continue;
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&countrycodes=fr`);
-    const res = await r.json();
-    if (res.length) { trouve = res[0]; break; }
-  }
-  if (!trouve) { toast('Position GPS introuvable pour cette station.', true); return; }
-  s.lat = parseFloat(trouve.lat); s.lng = parseFloat(trouve.lon);
-  const fav = stationsFavoris.find(f => f.id === id);
-  if (fav) { fav.lat = s.lat; fav.lng = s.lng; }
-  toast('Position GPS corrigée');
+  const f = ouvrirFeuille('tpl-placer', s.nom);
+  $id('btn-placer-officielle').hidden = s.source !== 'moi';
+  $id('btn-placer-ici').addEventListener('click', (e) => Encre.occupe(e.currentTarget, async () => {
+    const p = await maPlace();
+    if (p.precision > 150) { toast(`Ta position n’est connue qu’à ${nf(p.precision)} m près. Mets-toi à ciel ouvert, puis réessaie.`, true); return; }
+    await f.fermer();
+    await deplacer(s, p.lat, p.lng);
+  }));
+  $id('btn-placer-carte').addEventListener('click', async () => { await f.fermer(); viser(s); });
+  $id('btn-placer-officielle').addEventListener('click', (e) => Encre.occupe(e.currentTarget, async () => { await f.fermer(); await deplacer(s, null, null); }));
+}
+async function deplacer(s, lat, lng) {
+  const avant = s.source === 'moi' ? [s.lat, s.lng] : [null, null];
+  await setPosition(s.id, lat, lng);
+  await relireStations();
+  Encre.toast(lat == null ? 'Position d’origine remise' : 'Station placée : c’est retenu', { annuler: async () => { await setPosition(s.id, ...avant); await relireStations(); } });
+}
+/* Mêmes stations, positions à jour : la carte ne bouge pas. */
+async function relireStations() {
+  if (!stationsLoaded) return;
+  stationsData = (await getStations(userLat, userLng)).stations;
   rafraichirStations();
+}
+let visee = null;
+function viser(s) {
+  if (!stationsMap) { toast('La carte n’est pas chargée.', true); return; }
+  finirVisee();
+  if (s.lat) stationsMap.setView([s.lat, s.lng], 17);
+  stationsMap.closePopup();
+  $id('visee-nom').textContent = s.nom;
+  $id('stations-visee').hidden = false;
+  // Après le retour de la page à sa place, que fait la feuille en se fermant.
+  setTimeout(() => $id('stations-visee').scrollIntoView({ behavior: 'smooth', block: 'center' }), 350);
+  visee = (e) => { finirVisee(); deplacer(s, e.latlng.lat, e.latlng.lng).catch((err) => toast(err.message, true)); };
+  stationsMap.once('click', visee);
+}
+function finirVisee() {
+  if (visee && stationsMap) stationsMap.off('click', visee);
+  visee = null;
+  $id('stations-visee').hidden = true;
+}
+
+/* ---- « Ça vaut le détour ? » : le même plein, comparé d'une station à l'autre. */
+const ROUTE = 1.3;            // la route est plus longue que le vol d'oiseau
+function comparer(s, litres, avecTrajet) {
+  const conso = consoMoyenne() || 6.5;
+  const vues = new Map([s, ...stationsData, ...stationsFavoris].map(x => [x.id, trouverStation(x.id) || x]));
+  const lignes = [...vues.values()].filter(x => x.prix && x.prix[stationsFilter]).map(x => {
+    const km = avecTrajet && x.lat ? 2 * ROUTE * distanceKm(userLat, userLng, x.lat, x.lng) : 0;
+    const prix = x.prix[stationsFilter];
+    return { s: x, prix, km, trajet: km * conso / 100 * prix, total: litres * prix + km * conso / 100 * prix };
+  }).sort((a, b) => a.total - b.total);
+  const choisie = lignes.find(l => l.s.id === s.id);
+  return { choisie, lignes: [choisie, ...lignes.filter(l => l !== choisie).slice(0, 6)].sort((a, b) => a.total - b.total) };
+}
+function ouvrirSimulation(id) {
+  const s = trouverStation(id);
+  if (!s) return;
+  ouvrirFeuille('tpl-simuler', 'Simuler un plein');
+  const { litresMoy } = estimAverages(), peutRouler = userLat != null && s.lat != null;
+  $id('sim-litres').value = Math.round(litresMoy || 40);
+  $id('sim-trajet').checked = peutRouler;
+  $id('sim-trajet-boite').hidden = !peutRouler;
+  const calculer = () => {
+    const litres = parseFloat($id('sim-litres').value) || 0;
+    if (litres <= 0) { $id('sim-bilan').textContent = 'Combien de litres veux-tu mettre ?'; $id('sim-lignes').innerHTML = ''; return; }
+    const { choisie, lignes } = comparer(s, litres, $id('sim-trajet').checked);
+    const mieux = lignes[0], ecart = choisie.total - mieux.total;
+    $id('sim-bilan').innerHTML = mieux === choisie ? (lignes.length > 1 ? `<b>${escapeHtml(s.nom)}</b> est le meilleur choix : ${euros(lignes[1].total - choisie.total)} de moins que la suivante.` : `${nf(litres, litres % 1 ? 1 : 0)} L ici : <b>${euros(choisie.total)}</b>`)
+      : `<b>${escapeHtml(mieux.s.nom)}</b> te coûterait <b>${euros(ecart)}</b> de moins${ecart < 1 ? ' : ça ne vaut pas le détour.' : '.'}`;
+    $id('sim-lignes').innerHTML = lignes.map(l => `<div class="li${l === choisie ? ' on' : ''}">
+      <span class="tx">${escapeHtml(l.s.nom)}<small>${nf(l.prix, 3)} €/L${l.km ? ` · ${nf(l.km, 1)} km aller-retour, ${euros(l.trajet)}` : ''}</small></span>
+      <span class="v fl-sim-v"><b>${euros(l.total)}</b>${l === choisie ? '<span>choisie</span>' : `<span>${l.total >= choisie.total ? '+' : '−'}${euros(Math.abs(l.total - choisie.total))}</span>`}</span></div>`).join('');
+  };
+  $id('sim-litres').addEventListener('input', calculer);
+  $id('sim-trajet').addEventListener('change', calculer);
+  calculer();
+}
+
+/* ---- Mes stations : un seul nom par station dans l'historique. */
+async function renderMesStations(arrivee = false) {
+  const liste = $id('noms-liste'), props = $id('noms-propositions');
+  let r;
+  try { r = await getNomsStations(); } catch (e) { liste.innerHTML = `<p class="statut err">${escapeHtml(e.message)}</p>`; return; }
+  const refuses = memoire.lire('noms_refuses', []);
+  const aProposer = r.propositions.filter(p => !refuses.includes(p.join('|')));
+  props.innerHTML = aProposer.map(p => `<div class="carte fl-avis" data-noms="${escapeHtml(JSON.stringify(p))}">
+      <span class="li-ic">${ic('pin')}</span>
+      <div class="tx"><b>La même station ?</b><span>${p.map(escapeHtml).join(' · ')}</span></div>
+      <div class="ligne"><button type="button" class="btn sm" data-noms-oui>Regrouper</button><button type="button" class="btn sm gh" data-noms-non>Non</button></div>
+    </div>`).join('');
+  $id('noms-vide').hidden = !!r.noms.length;
+  liste.hidden = !r.noms.length;
+  liste.innerHTML = r.noms.map(n => `<div class="li">
+      <span class="tx">${escapeHtml(n.nom)}<small>${n.visites} passage${n.visites > 1 ? 's' : ''} · dernier ${ilYA(n.derniere + 'T12:00')}${n.total ? ' · ' + euros(n.total) : ''}</small></span>
+      <span class="v">${n.prix_moyen ? nf(n.prix_moyen, 3) + ' €/L' : ''}</span>
+      <button type="button" class="btn ico sm gh" data-nom-changer="${escapeHtml(n.nom)}" aria-label="Changer le nom">${ic('edit', 's18')}</button>
+    </div>`).join('');
+  if (arrivee) { Encre.animerEntree(props); Encre.animerEntree(liste); }
+}
+async function donnerNom(noms, propose, titre) {
+  const vers = (await Encre.demander(titre, { label: 'Nom de la station', valeur: propose, ok: 'Enregistrer' }) || '').trim();
+  if (!vers || (noms.length === 1 && vers === noms[0])) return;
+  const { avant } = await regrouperNoms(noms, vers);
+  await Promise.all([renderMesStations(), loadData()]);
+  Encre.toast(`${avant.length} plein${avant.length > 1 ? 's' : ''} : « ${vers} »`, { annuler: async () => { await remettreNoms(avant); await Promise.all([renderMesStations(), loadData()]); } });
 }
 
 async function refreshAndRenderFavoris() {
@@ -351,18 +446,27 @@ async function refreshAndRenderFavoris() {
   renderFavorisTab();
 }
 
-// Menu déroulant « Station » du formulaire de plein.
+/* Menu « Station » du formulaire de plein : autour de soi, favoris, proches, puis les noms déjà utilisés. */
 function updateStationDropdown() {
   const sel = $id('f-station-select');
   if (!sel) return;
-  const choisie = sel.value;
-  const option = (s, texte) => `<option value="${escapeHtml(s.id)}" data-nom="${escapeHtml(s.nom)}" data-prix="${escapeHtml(JSON.stringify(s.prix || {}))}" data-maj="${escapeHtml(JSON.stringify(s.maj || {}))}">${escapeHtml(texte)}</option>`;
-  let html = '<option value="">Choisir une station</option>';
-  if (stationsFavoris.length) html += `<optgroup label="Mes favoris">${stationsFavoris.map(s => option(s, s.nom + (s.dist ? ` (${nf(s.dist, 1)} km)` : ''))).join('')}</optgroup>`;
-  if (stationsData.length) html += `<optgroup label="Stations proches">${stationsData.slice(0, 8).map(s => option(s, `${s.nom} (${nf(s.dist, 1)} km)`)).join('')}</optgroup>`;
+  const choisie = sel.value, vues = new Set(), noms = new Set();
+  const groupe = (titre, liste) => {
+    const options = liste.filter(s => !vues.has(s.id)).map(s => {
+      vues.add(s.id); noms.add(s.nom);
+      return `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nom + (s.dist != null ? ` (${nf(s.dist, 1)} km)` : ''))}</option>`;
+    }).join('');
+    return options && `<optgroup label="${titre}">${options}</optgroup>`;
+  };
+  let html = '<option value="">Choisir une station</option>' + groupe('Autour de toi', stationsIci) + groupe('Mes favoris', stationsFavoris)
+    + groupe('Stations proches', stationsData.slice(0, 8));
+  const compte = {};
+  data.forEach(p => { if (p.station && !noms.has(p.station)) compte[p.station] = (compte[p.station] || 0) + 1; });
+  const connus = Object.keys(compte).sort((a, b) => compte[b] - compte[a]).slice(0, 12);
+  if (connus.length) html += `<optgroup label="Déjà utilisées">${connus.map(n => `<option value="nom:${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')}</optgroup>`;
   html += '<optgroup label="Autre"><option value="autre">Saisir à la main…</option></optgroup>';
   sel.innerHTML = html;
-  if (choisie && [...sel.options].some(o => o.value === choisie)) sel.value = choisie;
+  if (choisie && [...sel.options].some(o => o.value === choisie)) { sel.value = choisie; if (saisie && !saisie.prix) proposerPrix(); }
 }
 
 function brancherStations() {
@@ -373,7 +477,9 @@ function brancherStations() {
     page.querySelectorAll('[data-stations]').forEach(x => x.classList.toggle('on', x === b));
     $id('s-tab-proches').hidden = vue !== 'proches';
     $id('s-tab-favoris').hidden = vue !== 'favoris';
+    $id('s-tab-noms').hidden = vue !== 'noms';
     if (vue === 'favoris') refreshAndRenderFavoris();
+    if (vue === 'noms') renderMesStations(true);
     if (vue === 'proches' && stationsMap) setTimeout(() => stationsMap.invalidateSize(), 100);
   }));
   const allumerCarburant = () => page.querySelectorAll('[data-carbu]').forEach(x => x.classList.toggle('on', x.dataset.carbu === stationsFilter));
@@ -394,6 +500,19 @@ function brancherStations() {
   }));
   $id('form-stations').addEventListener('submit', searchStationsByCity);
   $id('btn-me-localiser').addEventListener('click', geolocateStations);
+  $id('btn-visee-annuler').addEventListener('click', finirVisee);
+  $id('s-tab-noms').addEventListener('click', async (e) => {
+    const carte = e.target.closest('[data-noms]'), changer = e.target.closest('[data-nom-changer]');
+    if (changer) { donnerNom([changer.dataset.nomChanger], changer.dataset.nomChanger, 'Changer le nom'); return; }
+    if (!carte) return;
+    const noms = JSON.parse(carte.dataset.noms);
+    if (e.target.closest('[data-noms-oui]')) donnerNom(noms, noms[0], 'Un seul nom pour cette station');
+    else if (e.target.closest('[data-noms-non]')) {
+      memoire.ecrire('noms_refuses', [...memoire.lire('noms_refuses', []), noms.join('|')]);
+      if (window.Anim) await Anim.retirer(carte);
+      renderMesStations();
+    }
+  });
   $id('btn-voir-plus-s').addEventListener('click', () => { stationsVisible += 5; renderStationsList(); });
   $id('form-fav-id').addEventListener('submit', addFavoriById);
   // Boutons des cartes et des bulles de la carte.
@@ -409,7 +528,8 @@ function brancherStations() {
     else if (quoi === 'copier') copyStationAdresse(s, b);
     else if (quoi === 'favori') Encre.occupe(b, () => toggleStationFav(id));
     else if (quoi === 'renommer') renommerFavori(id);
-    else if (quoi === 'gps') Encre.occupe(b, () => fixGPS(id, b).catch(() => toast('La recherche GPS a échoué.', true)));
+    else if (quoi === 'placer') ouvrirPlacer(id);
+    else if (quoi === 'simuler') ouvrirSimulation(id);
   });
   initMapResize();
 }

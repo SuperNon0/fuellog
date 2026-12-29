@@ -40,6 +40,7 @@ def creer(app: Flask) -> Kit:
     # Pages ouvertes par l'outil Claude « site » (verifier). Pas les stations : elles appellent
     # des services extérieurs.
     kit.parcours += ["/api/reglages", "/api/vehicules", "/api/pleins", "/api/types", "/api/entretiens",
+                     "/api/rappels", "/api/pneus", "/api/stations/noms",
                      "/api/favoris", "/api/donnees/csv/pleins", "/api/donnees/csv/entretiens"]
     return kit
 

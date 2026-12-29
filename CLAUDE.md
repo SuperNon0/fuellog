@@ -21,13 +21,21 @@ jour viennent du hub. Tous les textes de l'interface et les réponses sont en **
 - `app/` : le métier.
   - `metier.py` : base, calculs et contrôle des valeurs reçues (`plein_valide`…), partagés entre
     les écrans et Claude. Une valeur refusée lève `Refus` : sa phrase part telle quelle, en 400.
-  - `stations.py` : prix (API de l'État, gardés 10 min) et vrais noms (OpenStreetMap, gardés dans
-    `stations_osm`). L'écran demande les prix, puis les noms (`&noms=1`), plus lents.
-  - `carnet_pdf.py` : le carnet d'entretien en PDF.
+    `plein_a_la_pompe()` : une saisie ferme le plein d'avant et ouvre le nouveau. `trajets()` : la
+    consommation, de plein complet à plein complet, rangée sur le plein qui ferme le trajet ; la même
+    règle est dans `calculs.js` (un test compare les deux). Une donnée manque : pas de résultat.
+  - `stations.py` : les prix viennent toujours de l'État (gardés 10 min). La place et le nom viennent, dans
+    l'ordre : de la personne (`stations_places`, son favori ou son dernier plein), du fichier « Stations-service »
+    de data.gouv.fr (`stations_ref`, relu chaque semaine, licence ODbL), d'OpenStreetMap (`stations_osm`), de l'État.
+    `station_ici()` : `sure` seulement si une seule station est possible.
+  - `noms_stations.py` : un seul nom par station (proposer, réunir après une copie de la base, annuler).
+  - `rappels.py` : rappels (date, kilométrage, retour) et pneus. Aucune notification Discord : Noë a dit non.
+  - `carnet_pdf.py` : le carnet d'entretien et le dossier de vente en PDF (jamais les dépenses de carburant).
   - `routes.py` (`/`, `/parametres`, `/api/*`), `donnees.py` (export, import),
     `outils.py` (outils Claude : lire et ajouter, **jamais supprimer**, décidé avec Noë).
   - `templates/fuellog.html` : tous les écrans, un par ancre. `static/js/` : `api.js` et
-    `vehicules.js` servent aux deux pages, `settings.js` seulement à `/parametres`.
+    `vehicules.js` servent aux deux pages, `settings.js` seulement à `/parametres`. `saisie.js` : le
+    formulaire de plein et les pleins gardés sans réseau (la `cle` évite qu'un plein compte deux fois).
 - `nouveautes.json` : la version. Chaque envoi la monte (+0.0.1 pour une correction) ;
   1.0.0 quand Noë valide. `docs/IDEES.md` : les idées pour plus tard.
 - Commandes : `python manage.py sauvegarder`, `python manage.py comptes`,
