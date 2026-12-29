@@ -1,8 +1,6 @@
 /* FuelLog : estimation d'un trajet d'après les moyennes réelles. */
 function estimAverages() {
-  const complets = data.filter(p => p.kmTotal !== null);
-  const consoVals = complets.map(p => conso(p)).filter(v => v !== null);
-  const consoMoy = consoVals.length ? consoVals.reduce((a, b) => a + b, 0) / consoVals.length : null;
+  const consoMoy = consoMoyenne();
   const avecP = data.filter(p => p.prixL > 0);
   const prixMoy = avecP.length ? avecP.reduce((s, p) => s + p.prixL, 0) / avecP.length : null;
   const avecL = data.filter(p => p.litres > 0 && estUnPlein(p));
@@ -32,7 +30,7 @@ function calculerEstimation() {
   if (consoMoy == null || prixMoy == null) {
     res.hidden = true;
     warn.hidden = false;
-    warn.textContent = "Pas encore assez de données pour ce véhicule. Ajoute des pleins avec les litres et le prix au litre, puis complète leur phase 2.";
+    warn.textContent = "Pas encore assez de données pour ce véhicule. Il faut au moins deux pleins complets qui se suivent, avec les litres et le compteur.";
     return;
   }
   warn.hidden = true;

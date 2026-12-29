@@ -124,7 +124,8 @@ def test_csv_ne_calcule_pas_la_conso_d_un_ajout(site):
     site.c.put("/api/pleins/1000", json={**PLEIN, "date": "2025-01-03", "kmDepart": 1000, "kmTotal": 1600, "estPlein": 0},
                headers=site.noe)
     lignes = site.c.get("/api/donnees/csv/pleins?vehicule=1", headers=site.noe).get_data(as_text=True).split("\r\n")
-    assert lignes[1].split(";")[11] == "" and lignes[2].split(";")[11] == "6,67"
+    conso = [ligne.split(";")[11] for ligne in lignes[1:5]]
+    assert conso == ["", "", "6,67", "6,67"]                   # il faut deux pleins complets pour mesurer
 
 
 # ---------------------------------------------------------------- factures
@@ -176,7 +177,7 @@ class Faux:
         from app import stations
         monkeypatch.setattr(stations, "_garde", {})
         monkeypatch.setattr(stations, "_osm_en_panne", 0.0)
-        self.gouv, self.osm, self.panne_osm, self.tri_refuse = [], [], False, False
+        self.gouv, self.osm, self.panne_osm, self.tri_refuse, self.fichier = [], [], False, False, None
         monkeypatch.setattr(requests, "get", self.get)
         monkeypatch.setattr(requests, "post", self.post)
 
@@ -187,12 +188,17 @@ class Faux:
         return r
 
     def get(self, url, params=None, **_):
+        if "data.gouv.fr" in url:
+            r = self._rep(200 if self.fichier else 503, {})
+            r._content = self.fichier or b""
+            return r
         self.gouv.append(params)
         if self.tri_refuse and "order_by" in params:
             return self._rep(400, {"error_code": "ODSQLError"})
         return self._rep(200, {"results": [
             {"id": 30220001 + i, "geom": {"lat": 43.56 + i / 100, "lon": 4.19}, "ville": "Aigues-Mortes", "adresse": f"{i} rue",
-             "cp": "30220", "e10_prix": 1.7 + i / 100, "e10_maj": "2026-12-27T08:00:00+00:00"} for i in (1, 0)]})
+             "cp": "30220", "e10_prix": 1.7 + i / 100, "e10_maj": "2026-12-27T08:00:00+00:00"} for i in (1, 0)
+            if not params["where"].startswith("id IN") or str(30220001 + i) in params["where"]]})
 
     def post(self, url, data=None, **_):
         self.osm.append(data["data"])
@@ -213,9 +219,9 @@ def test_stations_prix_puis_noms(site, faux):
     assert r["stations"][0]["maj"]["E10"].startswith("2026-12-27")
     assert faux.gouv[0]["order_by"] == "distance(geom, GEOM'POINT(4.19 43.56)')"
     r = site.c.get(a + "&noms=1", headers=site.noe).get_json()
-    assert [s["nom"] for s in r["stations"]] == ["Super U", "Station Aigues-Mortes"] and not r["noms_a_chercher"]
+    assert [s["nom"] for s in r["stations"]] == ["Super U Aigues-Mortes", "Station Aigues-Mortes"] and not r["noms_a_chercher"]
     r = site.c.get(a, headers=site.noe).get_json()             # retenu, même celle qu'OpenStreetMap ne connaît pas
-    assert r["stations"][0]["nom"] == "Super U" and not r["noms_a_chercher"]
+    assert r["stations"][0]["nom"] == "Super U Aigues-Mortes" and not r["noms_a_chercher"]
     assert len(faux.gouv) == 1 and len(faux.osm) == 1
 
 

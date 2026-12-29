@@ -13,7 +13,7 @@ from passerelle_kit import ErreurOutil, Kit
 
 from panel.comptes import compte_courant
 
-from . import metier
+from . import metier, rappels
 from . import stations as prix
 
 VEHICULE = {"type": "integer", "description": "id du véhicule (voir_vehicules) ; inutile s'il n'y en a qu'un"}
@@ -102,8 +102,8 @@ def _limite(v) -> int:
 
 
 # ------------------------------------------------------------------ ce que Claude reçoit
-def _plein(p: dict) -> dict:
-    conso, precision = metier.consommation(p), metier.precision_odb(p)
+def _plein(p: dict, trajets: dict) -> dict:
+    conso, precision = trajets.get(p["id"], {}).get("conso"), metier.precision_odb(p)
     return {"id": p["id"], "vehicule_id": p["vehicule_id"], "date": p["date"], "carburant": p["type"],
             "complet": p["estPlein"] != 0, "en_attente": p["kmTotal"] is None, "station": p["station"],
             "total_eur": p["total"], "litres": p["litres"] or None, "prix_litre_eur": p["prixL"] or None,
@@ -137,10 +137,11 @@ def declarer(kit: Kit) -> None:
     def voir_pleins(vehicule_id=None, depuis=None, jusqu_a=None, en_attente=False, limite=None):
         moi = _moi()
         v = _vehicule(moi, vehicule_id)
-        liste = _periode(metier.pleins(moi, v and v["id"]), depuis, jusqu_a)
+        tous = metier.pleins(moi, v and v["id"])
+        faits, liste = metier.trajets(tous), _periode(tous, depuis, jusqu_a)
         if en_attente is True:
             liste = [p for p in liste if p["kmTotal"] is None]
-        return {"nombre": len(liste), "pleins": [_plein(p) for p in liste[::-1][:_limite(limite)]]}
+        return {"nombre": len(liste), "pleins": [_plein(p, faits) for p in liste[::-1][:_limite(limite)]]}
 
     @kit.outil("statistiques", "Dépense, litres, km, consommation et précision ODB, sur une période.",
                {"vehicule_id": VEHICULE, "depuis": JOUR, "jusqu_a": JOUR}, genre="lire",
@@ -148,8 +149,8 @@ def declarer(kit: Kit) -> None:
     def statistiques(vehicule_id=None, depuis=None, jusqu_a=None):
         moi = _moi()
         v = _vehicule(moi, vehicule_id)
-        return {"vehicule": v["nom"] if v else "tous",
-                **metier.statistiques(_periode(metier.pleins(moi, v and v["id"]), depuis, jusqu_a))}
+        tous = metier.pleins(moi, v and v["id"])
+        return {"vehicule": v["nom"] if v else "tous", **metier.statistiques(_periode(tous, depuis, jusqu_a), tous)}
 
     @kit.outil("voir_entretiens", "Le carnet d'entretien, du plus récent au plus ancien.",
                {"vehicule_id": VEHICULE, "depuis": JOUR, "jusqu_a": JOUR, "limite": {"type": "integer"}},
@@ -175,7 +176,7 @@ def declarer(kit: Kit) -> None:
             if not any(c.isalnum() for c in lieu):
                 raise ErreurOutil("lieu : une ville ou un code postal.")
             try:
-                stations = prix.stations_de(lieu)
+                stations = prix.stations_de(lieu, moi)
             except Exception:  # noqa: BLE001 : service extérieur, en panne ou injoignable
                 raise ErreurOutil("Le service des prix ne répond pas : réessaie plus tard.") from None
         else:
@@ -183,40 +184,47 @@ def declarer(kit: Kit) -> None:
         stations.sort(key=lambda s: s["prix"].get(carb) or 99)
         return {"carburant": carb, "stations": [_station(s, carb) for s in stations[:20]]}
 
-    @kit.outil("ajouter_plein", "Ajoute un plein (phase 1). Sans km_depart, reprend le dernier kilométrage connu.",
-               {"total": {"type": "number", "description": "payé, en euros"}, "date": JOUR, "vehicule_id": VEHICULE,
-                "carburant": {"type": "string", "enum": list(metier.CARBURANTS)}, "litres": NOMBRE,
-                "prix_litre": NOMBRE, "station": {"type": "string"}, "km_depart": {"type": "integer"},
+    @kit.outil("ajouter_plein",
+               "Note un passage à la pompe en une fois. Noë peut envoyer des photos (ticket ou borne, tableau de bord en "
+               "plusieurs photos) : lis-les, demande ce qui manque ou se lit mal, puis un seul appel. compteur ferme aussi "
+               "le plein d'avant. Deux des trois (total, litres, prix_litre) suffisent.",
+               {"compteur": {"type": "integer", "description": "km au compteur en arrivant (total, pas le trajet)"},
+                "autonomie_restante": {"type": "number", "description": "km affichés avant le plein"},
                 "autonomie_annoncee": {"type": "number", "description": "km affichés après le plein"},
+                "total": {"type": "number", "description": "payé, en euros"}, "litres": NOMBRE, "prix_litre": NOMBRE,
+                "station": {"type": "string", "description": "enseigne et ville"}, "date": JOUR, "vehicule_id": VEHICULE,
+                "carburant": {"type": "string", "enum": list(metier.CARBURANTS)},
                 "complet": {"type": "boolean", "description": "false = simple ajout"}},
-               requis=["total"], titre="Ajouter un plein")
-    def ajouter_plein(total=None, date=None, vehicule_id=None, carburant=None, litres=None, prix_litre=None,  # noqa: A002
-                      station=None, km_depart=None, autonomie_annoncee=None, complet=True):
+               titre="Ajouter un plein")
+    def ajouter_plein(compteur=None, autonomie_restante=None, autonomie_annoncee=None, total=None, litres=None,
+                      prix_litre=None, station=None, date=None, vehicule_id=None, carburant=None, complet=True):  # noqa: A002
         moi = _moi()
         v = _vehicule(moi, vehicule_id, requis=True)
         if not isinstance(complet, bool):
             raise ErreurOutil("complet : true ou false.")
         if prix_litre is not None and prix.prix_valide(_nombre(prix_litre, "prix_litre", 5)) is None:
             raise ErreurOutil("prix_litre : un prix entre 0,5 et 5 €.")
-        total = _nombre(total, "total", 5000, requis=True)
-        if not total:
-            raise ErreurOutil("total : le montant payé, plus grand que 0.")
-        km = _nombre(km_depart, "km_depart", metier.KM_MAX, entier=True)
-        avant = metier.pleins(moi, v["id"])
-        if km is None and avant:
-            dernier = avant[-1]
-            km = dernier["kmTotal"] if dernier["kmTotal"] is not None else dernier["kmDepart"]
-        if km is None:
-            raise ErreurOutil("Premier plein de ce véhicule : donne km_depart, le kilométrage au compteur.")
-        pid = metier.ajouter_plein(moi, {
-            "date": _jour(date, defaut=_aujourdhui()), "vehicule_id": v["id"], "kmDepart": km, "kmTotal": None,
-            "type": _carburant(carburant, metier.carburant_du_compte(moi), a_la_saisie=True),
-            "total": total, "litres": _nombre(litres, "litres", 1000) or 0,
-            "prixL": prix.prix_valide(prix_litre) or 0, "station": _texte(station, "station", 200),
-            "estimPlein": _nombre(autonomie_annoncee, "autonomie_annoncee", 5000) or None,
-            "estimRestante": None, "estPlein": complet})
-        attente = [p["id"] for p in avant if p["kmTotal"] is None]
-        return {"message": f"Plein ajouté pour {v['nom']}.", "plein": _plein(_lire_plein(moi, pid)),
+        p = {"date": _jour(date, defaut=_aujourdhui()), "vehicule_id": v["id"],
+             "type": _carburant(carburant, metier.carburant_du_compte(moi), a_la_saisie=True),
+             "total": _nombre(total, "total", 5000) or 0, "litres": _nombre(litres, "litres", 1000) or 0,
+             "prixL": prix.prix_valide(prix_litre) or 0, "station": _texte(station, "station", 200),
+             "estimPlein": _nombre(autonomie_annoncee, "autonomie_annoncee", 5000) or None, "estPlein": complet}
+        metier.prix_complet(p)
+        if not p["total"]:
+            raise ErreurOutil("Il manque le total payé (ou les litres et le prix au litre).")
+        if p["litres"] and p["prixL"] and abs(p["litres"] * p["prixL"] - p["total"]) > max(1, p["total"] * .03):
+            raise ErreurOutil(f"{p['litres']} L à {p['prixL']} € font {p['litres'] * p['prixL']:.2f} €, pas {p['total']} € : "
+                              "relis la photo ou demande à la personne.")
+        try:
+            r = metier.plein_a_la_pompe(moi, p, _nombre(compteur, "compteur", metier.KM_MAX, entier=True),
+                                        _nombre(autonomie_restante, "autonomie_restante", 5000))
+        except metier.Refus as exc:
+            raise ErreurOutil(str(exc)) from None
+        tous = metier.pleins(moi, v["id"])
+        faits, par_id = metier.trajets(tous), {p["id"]: p for p in tous}
+        attente = [p["id"] for p in tous if p["kmTotal"] is None and p["id"] != r["id"]]
+        return {"message": f"Plein ajouté pour {v['nom']}.", "plein": _plein(par_id[r["id"]], faits),
+                **({"plein_d_avant_ferme": _plein(par_id[r["ferme"]], faits)} if r["ferme"] else {}),
                 **({"a_completer": attente, "conseil": "Des pleins d'avant attendent leur phase 2 (completer_plein)."}
                    if attente else {})}
 
@@ -241,7 +249,8 @@ def declarer(kit: Kit) -> None:
         if km <= (p["kmDepart"] or 0):
             raise ErreurOutil(f"km_total doit dépasser le kilométrage de départ ({p['kmDepart']}).")
         suivants = metier.completer_plein(moi, p["id"], km, reste)
-        return {"message": "Phase 2 complétée." + (f" Le plein suivant repart de {km} km." if suivants else ""), "plein": _plein(_lire_plein(moi, p["id"]))}
+        return {"message": "Phase 2 complétée." + (f" Le plein suivant repart de {km} km." if suivants else ""),
+                "plein": _plein(_lire_plein(moi, p["id"]), metier.trajets(metier.pleins(moi, p["vehicule_id"])))}
 
     @kit.outil("ajouter_entretien", "Ajoute une intervention au carnet d'entretien.",
                {"categorie": {"type": "string", "description": "un des types d'entretien du compte"}, "date": JOUR,
@@ -259,6 +268,42 @@ def declarer(kit: Kit) -> None:
             "km": _nombre(km, "km", metier.KM_MAX, entier=True), "cout": _nombre(cout, "cout", 100_000) or 0,
             "commentaire": _texte(commentaire, "commentaire", 2000)})
         return {"message": f"Entretien « {nom} » ajouté pour {v['nom']}.", "id": eid}
+
+
+    @kit.outil("voir_rappels", "Ce qui est à faire sur la voiture (date ou km), et les kilomètres de ses pneus.",
+               {"vehicule_id": VEHICULE}, genre="lire", titre="Voir tes rappels")
+    def voir_rappels(vehicule_id=None):
+        moi = _moi()
+        v = _vehicule(moi, vehicule_id)
+        return {"rappels": [{k: r.get(k) for k in ("id", "vehicule_id", "nom", "etat", "date_prevue", "km_prevu", "vers",
+                                                   "reste_km", "tous_les_mois", "tous_les_km", "fait_le")}
+                            for r in rappels.liste(moi, v and v["id"])],
+                "pneus": [{k: p[k] for k in ("position", "marque", "pose_le", "km", "retire_le")}
+                          for p in rappels.pneus(moi, v and v["id"])]}
+
+    @kit.outil("ajouter_rappel", "Ajoute un rappel : à une date, à un kilométrage, ou les deux ; il peut revenir.",
+               {"nom": {"type": "string"}, "date_prevue": JOUR, "km_prevu": {"type": "integer"},
+                "tous_les_mois": {"type": "integer", "description": "revient tous les n mois"},
+                "tous_les_km": {"type": "integer"}, "vehicule_id": VEHICULE}, requis=["nom"], titre="Ajouter un rappel")
+    def ajouter_rappel(nom=None, date_prevue=None, km_prevu=None, tous_les_mois=None, tous_les_km=None, vehicule_id=None):
+        moi = _moi()
+        v = _vehicule(moi, vehicule_id, requis=True)
+        try:
+            rid, = rappels.ajouter(moi, v["id"], [{
+                "nom": nom, "date_prevue": _jour(date_prevue, "date_prevue", futur=True), "km_prevu": km_prevu,
+                "tous_les_mois": tous_les_mois, "tous_les_km": tous_les_km}])
+        except metier.Refus as exc:
+            raise ErreurOutil(str(exc)) from None
+        return {"message": f"Rappel « {nom} » ajouté pour {v['nom']}.", "id": rid}
+
+    @kit.outil("rappel_fait", "Note qu'un rappel est fait ; il passe au suivant s'il revient.",
+               {"id": {"type": "integer"}, "le": JOUR, "km": {"type": "integer"}}, requis=["id"], titre="Noter un rappel fait")
+    def rappel_fait(id=None, le=None, km=None):  # noqa: A002
+        try:
+            r = rappels.fait(_moi(), id, _jour(le, "le"), _nombre(km, "km", metier.KM_MAX, entier=True))
+        except metier.Refus as exc:
+            raise ErreurOutil(str(exc)) from None
+        return {"message": f"« {r['nom']} » est fait.", "prochaine_date": r["date_prevue"], "prochain_km": r["km_prevu"]}
 
 
 def _aujourdhui() -> str:

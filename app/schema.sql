@@ -79,3 +79,61 @@ CREATE TABLE IF NOT EXISTS stations_osm (
     lng    REAL,
     vu_le  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Vraies positions et noms de toutes les stations de France (OpenStreetMap et État, rapprochés par
+-- leur numéro officiel). Refait chaque semaine depuis data.gouv.fr : rien n'y est saisi à la main.
+CREATE TABLE IF NOT EXISTS stations_ref (
+    id     TEXT PRIMARY KEY,
+    nom    TEXT NOT NULL DEFAULT '',
+    lat    REAL NOT NULL,
+    lng    REAL NOT NULL
+);
+
+-- Position corrigée par la personne (« Je suis à cette station ») : elle passe avant toutes les autres.
+CREATE TABLE IF NOT EXISTS stations_places (
+    compte_id INTEGER NOT NULL,
+    id        TEXT NOT NULL,
+    lat       REAL NOT NULL,
+    lng       REAL NOT NULL,
+    le        TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (compte_id, id)
+);
+
+-- Clé de chaque saisie envoyée : un plein renvoyé après une coupure de réseau n'est pas compté deux fois.
+CREATE TABLE IF NOT EXISTS envois (
+    compte_id INTEGER NOT NULL,
+    cle       TEXT NOT NULL,
+    plein_id  INTEGER NOT NULL,
+    le        TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (compte_id, cle)
+);
+
+-- Rappels d'un véhicule : à une date, à un kilométrage, ou les deux (le premier atteint compte).
+-- tous_les_mois / tous_les_km : l'intervalle avant le suivant ; vides, le rappel ne sert qu'une fois.
+CREATE TABLE IF NOT EXISTS rappels (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    compte_id     INTEGER NOT NULL,
+    vehicule_id   INTEGER,
+    nom           TEXT NOT NULL,
+    date_prevue   TEXT,
+    km_prevu      INTEGER,
+    tous_les_mois INTEGER,
+    tous_les_km   INTEGER,
+    fait_le       TEXT,
+    fait_km       INTEGER,
+    actif         INTEGER NOT NULL DEFAULT 1,
+    cree_le       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS pneus (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    compte_id   INTEGER NOT NULL,
+    vehicule_id INTEGER,
+    position    TEXT NOT NULL,
+    marque      TEXT NOT NULL DEFAULT '',
+    pose_le     TEXT NOT NULL,
+    pose_km     INTEGER NOT NULL,
+    cout        REAL NOT NULL DEFAULT 0,
+    retire_le   TEXT,
+    retire_km   INTEGER
+);

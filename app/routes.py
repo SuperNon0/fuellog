@@ -23,7 +23,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, render_temp
 from panel.comptes import compte_courant, compte_requis
 from panel.db import get_db, sauvegarder
 
-from . import donnees, metier
+from . import donnees, metier, noms_stations, rappels
 from . import stations as prix
 from .metier import CARBURANTS, EXTENSIONS, Refus, ensure_seed, one, rows, uploads_dir
 
@@ -51,7 +51,7 @@ def refus(e):
 # ─────────────────────────── pages ──────────────────────────────────────────
 def contexte_page() -> dict:
     """Ce que les scripts des deux pages ont besoin de savoir."""
-    return {"carburant": metier.carburant_du_compte(cid()), "carburants": CARBURANTS,
+    return {"compte": cid(), "carburant": metier.carburant_du_compte(cid()), "carburants": CARBURANTS,
             "admin": compte_courant()["admin"]}
 
 
@@ -64,7 +64,7 @@ def dashboard():
     vendor = {n: url_for("app.static", filename=f"vendor/{f}") for n, f in
               (("chart", "chart.umd.js"), ("leaflet", "leaflet.js"), ("leaflet_css", "leaflet.css"))}
     depart = {"vehicules": metier.vehicules(moi), "types": metier.types_entretien(moi),
-              "favoris": prix.favoris(moi), "pleins": metier.pleins(moi)}
+              "favoris": prix.favoris(moi), "pleins": metier.pleins(moi), "rappels": rappels.liste(moi)}
     return render_template("fuellog.html", contexte={**contexte_page(), "vendor": vendor, "depart": depart})
 
 
@@ -154,6 +154,15 @@ def pleins_add():
     return jsonify({"id": metier.ajouter_plein(cid(), {**metier.plein_valide(p), "vehicule_id": p.get("vehicule_id")})})
 
 
+@bp.route("/api/pleins/pompe", methods=["POST"])
+@api_login_required
+def pleins_pompe():
+    """Une seule saisie : ferme le plein d'avant et ouvre le nouveau (metier.plein_a_la_pompe)."""
+    p = corps()
+    return jsonify(metier.plein_a_la_pompe(cid(), {**metier.plein_valide(p), "vehicule_id": p.get("vehicule_id")},
+                                           p.get("compteur"), p.get("autonomieRestante"), p.get("cle")))
+
+
 @bp.route("/api/pleins/<pid>", methods=["PATCH"])
 @api_login_required
 def pleins_phase2(pid):
@@ -164,7 +173,10 @@ def pleins_phase2(pid):
 @bp.route("/api/pleins/<pid>", methods=["PUT"])
 @api_login_required
 def pleins_update(pid):
-    p = metier.plein_valide(corps())
+    recu = corps()
+    p = metier.plein_valide(recu)
+    if "station_id" not in recu:       # le nom changé à la main n'est plus forcément celui de la même station
+        p.pop("station_id")
     db = get_db()
     fait = db.execute(f"UPDATE pleins SET {', '.join(f'{c}=:{c}' for c in p)} WHERE id=:id AND compte_id=:moi",
                       {**p, "id": pid, "moi": cid()}).rowcount
@@ -242,6 +254,8 @@ def veh_delete(vid):
     db = get_db()
     db.execute("UPDATE pleins SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
     db.execute("UPDATE entretiens SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
+    for table in ("rappels", "pneus"):
+        db.execute(f"UPDATE {table} SET vehicule_id=? WHERE compte_id=? AND vehicule_id=?", (autre["id"], cid(), vid))
     db.execute("DELETE FROM vehicules WHERE id=? AND compte_id=?", (vid, cid()))
     db.commit()
     return jsonify({"ok": True, "reassignedTo": autre["id"]})
@@ -361,6 +375,87 @@ def ent_export_pdf():
                     headers={"Content-Disposition": 'attachment; filename="carnet-entretien.pdf"'})
 
 
+@bp.route("/api/dossier-vente/pdf")
+@api_login_required
+def dossier_vente_pdf():
+    """Le dossier à montrer à un acheteur : kilométrage, consommation, entretiens. Jamais les dépenses de carburant."""
+    v = one("SELECT * FROM vehicules WHERE id=? AND compte_id=?", (request.args.get("vehicule"), cid()))
+    if v is None:
+        raise Refus("Choisis un véhicule.")
+    from .carnet_pdf import dossier_vente
+    return Response(dossier_vente(v, metier.pleins(cid(), v["id"]), metier.entretiens(cid(), v["id"], "ASC"),
+                                  rappels.pneus(cid(), v["id"]), uploads_dir(), request.args.get("factures") == "1"),
+                    mimetype="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="dossier-de-vente.pdf"'})
+
+
+# ─────────────────────────── RAPPELS ET PNEUS (app/rappels.py) ──────────────
+@bp.route("/api/rappels")
+@api_login_required
+def rappels_liste():
+    return jsonify(rappels.liste(cid()))
+
+
+@bp.route("/api/rappels", methods=["POST"])
+@api_login_required
+def rappels_ajouter():
+    r = corps()
+    recus = r.get("rappels") if isinstance(r.get("rappels"), list) else [r]
+    return jsonify({"ids": rappels.ajouter(cid(), r.get("vehicule_id"), [x for x in recus if isinstance(x, dict)])})
+
+
+@bp.route("/api/rappels/<int:rid>", methods=["PUT"])
+@api_login_required
+def rappels_modifier(rid):
+    return _fait(rappels.modifier(cid(), rid, corps()), "Ce rappel n'existe plus : recharge la page.")
+
+
+@bp.route("/api/rappels/<int:rid>", methods=["DELETE"])
+@api_login_required
+def rappels_supprimer(rid):
+    rappels.supprimer(cid(), rid)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/rappels/<int:rid>/fait", methods=["POST"])
+@api_login_required
+def rappels_fait(rid):
+    r = corps()
+    return jsonify(rappels.fait(cid(), rid, r.get("le"), r.get("km")))
+
+
+@bp.route("/api/rappels/<int:rid>/fait", methods=["DELETE"])
+@api_login_required
+def rappels_pas_fait(rid):
+    return _fait(rappels.pas_fait(cid(), rid, corps()), "Ce rappel n'existe plus : recharge la page.")
+
+
+@bp.route("/api/pneus")
+@api_login_required
+def pneus_liste():
+    return jsonify(rappels.pneus(cid(), request.args.get("vehicule")))
+
+
+@bp.route("/api/pneus", methods=["POST"])
+@api_login_required
+def pneus_ajouter():
+    p = corps()
+    return jsonify({"id": rappels.ajouter_pneus(cid(), p.get("vehicule_id"), p)})
+
+
+@bp.route("/api/pneus/<int:pid>", methods=["PUT"])
+@api_login_required
+def pneus_modifier(pid):
+    return _fait(rappels.modifier_pneus(cid(), pid, corps()), "Ces pneus n'existent plus : recharge la page.")
+
+
+@bp.route("/api/pneus/<int:pid>", methods=["DELETE"])
+@api_login_required
+def pneus_supprimer(pid):
+    rappels.supprimer_pneus(cid(), pid)
+    return jsonify({"ok": True})
+
+
 # ─────────────────────────── FAVORIS ────────────────────────────────────────
 @bp.route("/api/favoris")
 @api_login_required
@@ -418,21 +513,72 @@ PRIX_EN_PANNE = "Le service des prix ne répond pas. Réessaie dans un moment."
 @api_login_required
 def stations():
     """Répond tout de suite avec les prix. noms_a_chercher : il reste des stations sans leur vrai nom ;
-    la page redemande alors la même chose avec noms=1, plus lent (OpenStreetMap)."""
-    lat, lng = request.args.get("lat", type=float), request.args.get("lng", type=float)
+    la page redemande alors la même chose avec noms=1, plus lent (data.gouv.fr, OpenStreetMap)."""
+    lat, lng = _position(request.args)
     rayon = request.args.get("rayon", default=40, type=float)
-    if lat is None or lng is None or not (abs(lat) <= 90 and abs(lng) <= 180) or not math.isfinite(rayon):
-        raise Refus("Position illisible : cherche une ville.")
+    if not math.isfinite(rayon):
+        raise Refus("Rayon illisible.")
     rayon = min(max(rayon, 1), prix.RAYON_MAX)
     try:
-        liste = prix.stations_proches(lat, lng, rayon)
         if request.args.get("noms"):
-            prix.chercher_noms(liste, lat, lng)
+            prix.rafraichir_ref()
+        liste = prix.stations_proches(lat, lng, rayon, cid())
+        if request.args.get("noms"):
+            prix.chercher_noms(liste, lat, lng, cid())
+        prix.noms_du_compte(liste, cid())
     except requests.RequestException as exc:
         current_app.logger.warning("Stations : %s", exc)
         return jsonify({"error": PRIX_EN_PANNE}), 502
     manque = [s.pop("cherchee") for s in liste].count(False)
     return jsonify({"stations": liste, "noms_a_chercher": bool(manque)})
+
+
+def _position(recu) -> tuple[float, float]:
+    try:
+        lat, lng = float(recu.get("lat")), float(recu.get("lng"))
+    except (TypeError, ValueError):
+        lat = lng = math.nan
+    if not (abs(lat) <= 90 and abs(lng) <= 180):       # nan échoue aussi
+        raise Refus("Position illisible : cherche une ville.")
+    return lat, lng
+
+
+@bp.route("/api/stations/ici")
+@api_login_required
+def station_ici():
+    """La station où l'on se trouve, avec ses prix, pour remplir un plein tout seul."""
+    lat, lng = _position(request.args)
+    precision = request.args.get("precision", default=0, type=float)
+    try:
+        return jsonify(prix.station_ici(lat, lng, precision if math.isfinite(precision) else 0, cid()))
+    except requests.RequestException as exc:
+        current_app.logger.warning("Station ici : %s", exc)
+        return jsonify({"error": PRIX_EN_PANNE}), 502
+
+
+@bp.route("/api/stations/<sid>/position", methods=["PUT", "DELETE"])
+@api_login_required
+def station_position(sid):
+    if metier.numero_station(sid) is None:
+        raise Refus("Cette station n'a pas de numéro.")
+    prix.placer(cid(), sid, *(_position(corps()) if request.method == "PUT" else (None, None)))
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/stations/noms")
+@api_login_required
+def noms_liste():
+    return jsonify(noms_stations.liste(cid()))
+
+
+@bp.route("/api/stations/noms", methods=["POST"])
+@api_login_required
+def noms_regrouper():
+    r = corps()
+    if "remettre" in r:
+        noms_stations.remettre(cid(), r["remettre"])
+        return jsonify({"ok": True})
+    return jsonify({"avant": noms_stations.regrouper(cid(), r.get("noms"), r.get("vers"))})
 
 
 @bp.route("/api/stations/by-id/<sid>")
@@ -441,7 +587,7 @@ def station_by_id(sid):
     if not (sid.isascii() and sid.isdigit()):
         return jsonify({"station": None})
     try:
-        return jsonify({"station": prix.station_numero(sid)})
+        return jsonify({"station": prix.station_numero(sid, cid())})
     except requests.RequestException as exc:
         current_app.logger.warning("Station %s : %s", sid, exc)
         return jsonify({"error": PRIX_EN_PANNE}), 502
@@ -473,8 +619,10 @@ def csv_pleins():
     def nb(v):
         return "" if v is None else str(v).replace(".", ",")
 
-    for p in metier.pleins(cid(), veh):
-        km, conso = metier.km_parcourus(p), metier.consommation(p)
+    liste = metier.pleins(cid(), veh)
+    faits = metier.trajets(liste)
+    for p in liste:
+        km, conso = metier.km_parcourus(p), faits.get(p["id"], {}).get("conso")
         out.append([p["date"], "Ajout" if p["estPlein"] == 0 else "Plein", p["type"], p["kmDepart"], p["kmTotal"],
                     km, p["estimPlein"], p["estimRestante"], nb(p["total"]), nb(p["litres"]), nb(p["prixL"]),
                     nb(conso and f"{conso:.2f}"), p["station"]])

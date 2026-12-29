@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.10.0",
+    "date": "2026-12-29",
+    "titre": "Un plein en une fois, et tes 12 idées",
+    "points": [
+      "Nouveau plein : une seule saisie. Le compteur ferme le plein d'avant tout seul, plus besoin de passer par la phase 2.",
+      "À la pompe, FuelLog reconnaît ta station et remplit son prix. Les places viennent maintenant d'OpenStreetMap ; si l'une est fausse, « Placer » la corrige pour de bon.",
+      "Sans réseau, ton plein reste dans le téléphone et part tout seul au retour du réseau.",
+      "La consommation se mesure de plein complet à plein complet, ajouts compris. Une alerte prévient si la voiture boit plus que d'habitude.",
+      "Stations : « Simuler » compare un plein d'une station à l'autre, trajet compris. « Mes noms » réunit les noms écrits de plusieurs façons.",
+      "Entretien : tes rappels (le 1er du mois, à une date, à un kilométrage), tes pneus et leurs kilomètres, et un dossier de vente en PDF.",
+      "Statistiques : « Ton année », un bilan avec une image à partager.",
+      "Claude peut noter un plein complet à partir de tes photos, et gérer tes rappels."
+    ]
+  },
+  {
     "version": "0.9.3",
     "date": "2026-12-27",
     "titre": "Plus rapide, et une trentaine de défauts en moins",

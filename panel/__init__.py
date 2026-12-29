@@ -38,15 +38,29 @@ def empreinte_fichiers() -> str:
     return h.hexdigest()[:10]
 
 
+# Colonnes ajoutées à des tables d'avant : (table, colonne, type).
+COLONNES = (("pleins", "station_id", "TEXT"),)
+
+
 def _run_overlay_schema(db_module) -> None:
-    """Ajoute les tables métier manquantes, avec une copie de la base juste avant s'il y a déjà des données."""
+    """Ajoute les tables et les colonnes manquantes, avec une copie de la base juste avant s'il y a déjà des données."""
     with open(os.path.join(ROOT, "app", "schema.sql"), encoding="utf-8") as f:
         schema = f.read()
     db = db_module.get_db()
     manque = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", schema) if not db_module.table_existe(db, t)]
-    if manque and db_module.table_existe(db, "pleins"):
+    def colonnes_absentes():
+        return [(t, c, type_) for t, c, type_ in COLONNES if db_module.table_existe(db, t)
+                and c not in {r["name"] for r in db.execute(f"PRAGMA table_info({t})")}]
+
+    if (manque or colonnes_absentes()) and db_module.table_existe(db, "pleins"):
         db_module.sauvegarder("avant-nouvelle-table")
     db.executescript(schema)
+    for t, c, type_ in colonnes_absentes():
+        try:
+            db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {type_}")
+        except db_module.sqlite3.OperationalError as exc:      # l'autre processus de gunicorn vient de l'ajouter
+            if "duplicate column" not in str(exc):
+                raise
     db.commit()
 
 

@@ -125,6 +125,23 @@ def texte(v, nom: str, maxi: int = 200) -> str:
     return v
 
 
+def numero_station(v) -> str | None:
+    """Le numéro officiel d'une station, ou None."""
+    v = str(v or "")
+    return v if v.isascii() and v.isdigit() and len(v) <= 12 else None
+
+
+def prix_complet(p: dict) -> None:
+    """Total, litres, prix au litre : avec deux des trois, le troisième se calcule."""
+    total, litres, prix = p["total"], p["litres"], p["prixL"]
+    if total and litres and not prix:
+        p["prixL"] = round(total / litres, 3)
+    elif total and prix and not litres:
+        p["litres"] = round(total / prix, 2)
+    elif litres and prix and not total:
+        p["total"] = round(litres * prix, 2)
+
+
 def plein_valide(p: dict) -> dict:
     """Les valeurs d'un plein, vérifiées ; les mêmes règles pour ajouter et pour modifier."""
     propre = {
@@ -135,7 +152,8 @@ def plein_valide(p: dict) -> dict:
         "estimRestante": nombre(p.get("estimRestante"), "Autonomie restante", 5000),
         "total": nombre(p.get("total"), "Prix total", 5000) or 0, "litres": nombre(p.get("litres"), "Litres", 1000) or 0,
         "prixL": nombre(p.get("prixL"), "Prix au litre", 20) or 0, "station": texte(p.get("station"), "Station"),
-        "estPlein": 1 if p.get("estPlein", 1) else 0}
+        "station_id": numero_station(p.get("station_id")), "estPlein": 1 if p.get("estPlein", 1) else 0}
+    prix_complet(propre)
     if not propre["type"]:
         raise Refus("Choisis un carburant.")
     if propre["kmTotal"] is not None and propre["kmTotal"] <= (propre["kmDepart"] or 0):
@@ -178,18 +196,65 @@ def vehicule_du_compte(compte_id: int, vehicule_id) -> int | None:
     return v["id"] if v else None
 
 
-def ajouter_plein(compte_id: int, p: dict) -> int:
+def ajouter_plein(compte_id: int, p: dict, valider: bool = True) -> int:
+    """valider=False : l'appelant a d'autres lignes à écrire dans la même opération."""
     pid = nouvel_id("pleins")
     db = get_db()
     db.execute(
         "INSERT INTO pleins (id,compte_id,date,type,kmDepart,kmTotal,estimPlein,estimRestante,"
-        "total,litres,prixL,station,vehicule_id,estPlein) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "total,litres,prixL,station,vehicule_id,estPlein,station_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, compte_id, p.get("date"), p.get("type"), p.get("kmDepart"), p.get("kmTotal"),
          p.get("estimPlein"), p.get("estimRestante"), p.get("total", 0), p.get("litres", 0),
          p.get("prixL", 0), p.get("station", ""), vehicule_du_compte(compte_id, p.get("vehicule_id")),
-         1 if p.get("estPlein", 1) else 0))
-    db.commit()
+         1 if p.get("estPlein", 1) else 0, p.get("station_id")))
+    if valider:
+        db.commit()
     return pid
+
+
+def dernier_km(compte_id: int, vehicule_id) -> int | None:
+    """Le plus grand kilométrage connu du véhicule."""
+    r = one("SELECT MAX(MAX(COALESCE(kmDepart, 0), COALESCE(kmTotal, 0))) AS km FROM pleins "
+            "WHERE compte_id=? AND vehicule_id IS ?", (compte_id, vehicule_id))
+    return r["km"] or None
+
+
+def plein_a_la_pompe(compte_id: int, p: dict, compteur=None, autonomie_restante=None, cle: str | None = None) -> dict:
+    """Une seule saisie à la pompe : le compteur ferme le plein d'avant et ouvre le nouveau, ensemble ou pas du tout.
+
+    p : les valeurs de plein_valide, avec vehicule_id. cle : tirée par l'appareil, elle évite qu'une saisie
+    renvoyée après une coupure de réseau compte deux fois."""
+    db = get_db()
+    cle = texte(cle, "Clé", 64)
+    if cle and (deja := one("SELECT plein_id FROM envois WHERE compte_id=? AND cle=?", (compte_id, cle))):
+        return {"id": deja["plein_id"], "ferme": None, "deja": True}
+    vid = vehicule_du_compte(compte_id, p.get("vehicule_id"))
+    km = nombre(compteur, "Compteur", KM_MAX, entier=True)
+    reste = nombre(autonomie_restante, "Autonomie restante", 5000)
+    attente = one("SELECT * FROM pleins WHERE compte_id=? AND vehicule_id IS ? AND kmTotal IS NULL AND date <= ? "
+                  "ORDER BY date DESC, COALESCE(kmDepart, 0) DESC, id DESC LIMIT 1", (compte_id, vid, p["date"]))
+    connu = dernier_km(compte_id, vid)
+    if km is None:
+        km_depart = connu
+    else:
+        if attente and km <= (attente["kmDepart"] or 0):
+            raise Refus(f"Le compteur doit dépasser {attente['kmDepart']} km, celui du plein d'avant.")
+        km_depart = km
+    if km_depart is None:
+        raise Refus("Renseigne le compteur : c'est le premier plein de ce véhicule.")
+    try:
+        if km is not None and attente:
+            db.execute("UPDATE pleins SET kmTotal=?, estimRestante=? WHERE id=? AND compte_id=?",
+                       (km, reste, attente["id"], compte_id))
+        pid = ajouter_plein(compte_id, {**p, "vehicule_id": vid, "kmDepart": km_depart, "kmTotal": None,
+                                        "estimRestante": None}, valider=False)
+        if cle:
+            db.execute("INSERT INTO envois (compte_id, cle, plein_id) VALUES (?,?,?)", (compte_id, cle, pid))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"id": pid, "ferme": attente["id"] if km is not None and attente else None, "deja": False}
 
 
 def completer_plein(compte_id: int, plein_id, km_total, autonomie_restante) -> int:
@@ -220,15 +285,33 @@ def km_parcourus(p: dict):
     return p["kmTotal"] - p["kmDepart"]
 
 
-def consommation(p: dict):
-    """Litres aux 100 km, seulement pour un vrai plein (un ajout fausserait le calcul)."""
-    km = km_parcourus(p)
-    return p["litres"] / km * 100 if p["estPlein"] != 0 and (p["litres"] or 0) > 0 and km and km > 0 else None
+ECART_KM = 5       # entre deux saisies : au-delà, il manque un plein et le calcul serait faux
 
 
-def cout_100(p: dict):
-    km = km_parcourus(p)
-    return p["total"] / km * 100 if p["estPlein"] != 0 and p["total"] and km and km > 0 else None
+def trajets(liste: list[dict]) -> dict:
+    """La vraie consommation, de plein à plein : {id du plein: {km, litres, total, conso, cout}}.
+
+    Entre deux pleins complets, ce qu'on a remis (les ajouts compris, et le plein qui remplit) est
+    exactement ce que la voiture a bu. Le résultat est rangé sur le plein qui ferme le trajet. Pas de
+    résultat s'il manque des litres, un kilométrage ou un plein. `liste` : dans l'ordre d'ORDRE_PLEINS."""
+    sortie, en_cours = {}, {}
+    for p in liste:
+        t, litres = en_cours.get(p["vehicule_id"]), p["litres"] or 0
+        if t:
+            suite = p["kmDepart"] is not None and t["fin"] is not None and abs(p["kmDepart"] - t["fin"]) <= ECART_KM
+            t["ok"] = t["ok"] and suite and litres > 0
+            t["litres"] += litres
+            t["total"] += p["total"] or 0
+        if p["estPlein"] != 0:
+            km = p["kmDepart"] - t["debut"] if t and t["ok"] else 0
+            if km > 0:
+                sortie[p["id"]] = {"km": km, "litres": t["litres"], "total": t["total"], "conso": t["litres"] / km * 100,
+                                   "cout": t["total"] / km * 100 if t["total"] else None}
+            en_cours[p["vehicule_id"]] = {"debut": p["kmDepart"], "ok": p["kmDepart"] is not None, "litres": 0, "total": 0,
+                                          "fin": p["kmTotal"]}
+        elif t:
+            t["fin"] = p["kmTotal"]
+    return sortie
 
 
 def precision_odb(p: dict):
@@ -239,7 +322,8 @@ def precision_odb(p: dict):
     return (km + p["estimRestante"]) / p["estimPlein"]
 
 
-def statistiques(liste: list[dict]) -> dict:
+def statistiques(liste: list[dict], tous: list[dict] | None = None) -> dict:
+    """tous : tous les pleins, quand `liste` n'est qu'une période (un trajet peut commencer avant elle)."""
     def moyenne(vals, chiffres):
         vals = [v for v in vals if v is not None]
         return round(sum(vals) / len(vals), chiffres) if vals else None
@@ -250,6 +334,9 @@ def statistiques(liste: list[dict]) -> dict:
     if liste:
         debut, fin = min(p["date"] for p in liste), max(p["date"] for p in liste)
         mois = (int(fin[:4]) - int(debut[:4])) * 12 + int(fin[5:7]) - int(debut[5:7]) + 1
+    faits = trajets(liste if tous is None else tous)
+    faits = [faits[p["id"]] for p in liste if p["id"] in faits]
+    km_mesures = sum(t["km"] for t in faits)
     precisions = [v for v in map(precision_odb, liste) if v and 0 < v < 3]
     return {
         "pleins": sum(p["estPlein"] != 0 for p in liste), "ajouts": sum(p["estPlein"] == 0 for p in liste),
@@ -258,8 +345,8 @@ def statistiques(liste: list[dict]) -> dict:
         "litres_total": round(sum(p["litres"] or 0 for p in liste), 2),
         "km_parcourus": km,
         "prix_moyen_eur_par_litre": moyenne([p["prixL"] for p in liste if (p["prixL"] or 0) > 0], 3),
-        "consommation_moyenne_l_100km": moyenne(map(consommation, liste), 1),
-        "cout_moyen_eur_100km": moyenne(map(cout_100, liste), 2),
+        "consommation_moyenne_l_100km": round(sum(t["litres"] for t in faits) / km_mesures * 100, 1) if faits else None,
+        "cout_moyen_eur_100km": round(sum(t["total"] for t in faits) / km_mesures * 100, 2) if faits else None,
         "depense_par_mois_eur": round(depense / mois, 2) if mois else None,
         "km_par_mois": round(km / mois) if mois and km else None,
         "precision_odb_pourcent": round(sum(precisions) / len(precisions) * 100) if precisions else None,
